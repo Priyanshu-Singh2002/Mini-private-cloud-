@@ -1,3 +1,4 @@
+
 package com.minicloud.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -38,6 +39,7 @@ public class JobService {
     private final AppUserRepository userRepository;
     private final StoredFileRepository storedFileRepository;
     private final ObjectMapper objectMapper;
+    private final AuditLogService auditLogService;
     private final int maxQueuedGlobal;
     private final int maxActivePerUser;
     private final long maxInputBytes;
@@ -48,14 +50,17 @@ public class JobService {
             AppUserRepository userRepository,
             StoredFileRepository storedFileRepository,
             ObjectMapper objectMapper,
+            AuditLogService auditLogService,
             @Value("${app.jobs.max-queued-global:50}") int maxQueuedGlobal,
             @Value("${app.jobs.max-active-per-user:10}") int maxActivePerUser,
             @Value("${app.jobs.max-input-bytes:1048576}") long maxInputBytes,
             @Value("${app.jobs.max-batch-values:2000}") int maxBatchValues) {
+
         this.jobRepository = jobRepository;
         this.userRepository = userRepository;
         this.storedFileRepository = storedFileRepository;
         this.objectMapper = objectMapper;
+        this.auditLogService = auditLogService;
         this.maxQueuedGlobal = maxQueuedGlobal;
         this.maxActivePerUser = maxActivePerUser;
         this.maxInputBytes = maxInputBytes;
@@ -85,6 +90,7 @@ public class JobService {
         long userActive = jobRepository.countByOwnerUserIdAndStatusIn(
                 userId,
                 List.of(JobStatus.QUEUED, JobStatus.RUNNING));
+
         if (userActive >= maxActivePerUser) {
             throw new ResponseStatusException(
                     HttpStatus.TOO_MANY_REQUESTS,
@@ -99,7 +105,21 @@ public class JobService {
         job.setParameters(parameters);
         job.setSubmittedAt(LocalDateTime.now());
 
-        return toResponse(jobRepository.save(job));
+        ComputeJob savedJob = jobRepository.save(job);
+
+        recordJobAudit(
+                savedJob,
+                "JOB_SUBMITTED",
+                "Job submitted: " + jobType + " with " + priority + " priority.",
+                AuditLogService.SUCCESS);
+
+        recordJobAudit(
+                savedJob,
+                "JOB_QUEUED",
+                "Job added to the execution queue: " + jobType + ".",
+                AuditLogService.SUCCESS);
+
+        return toResponse(savedJob);
     }
 
     @Transactional(readOnly = true)
@@ -117,6 +137,7 @@ public class JobService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Job not found."));
+
         return toResponse(job);
     }
 
@@ -139,6 +160,13 @@ public class JobService {
             job.setStatus(JobStatus.CANCELLED);
             job.setCompletedAt(LocalDateTime.now());
             job.setErrorMessage("Cancelled by owner before execution started.");
+
+            recordJobAudit(
+                    job,
+                    "JOB_CANCELLED",
+                    "Job cancelled by its owner before execution started.",
+                    AuditLogService.SUCCESS);
+
             return toResponse(job);
         }
 
@@ -155,8 +183,11 @@ public class JobService {
 
     @Transactional
     public Optional<ComputeJob> claimNextQueuedJob() {
-        List<ComputeJob> queued = jobRepository.findAllByStatus(JobStatus.QUEUED);
+        List<ComputeJob> queued =
+                jobRepository.findAllByStatus(JobStatus.QUEUED);
+
         Optional<ComputeJob> selected = JobQueuePolicy.selectNext(queued);
+
         if (selected.isEmpty() || selected.get().getId() == null) {
             return Optional.empty();
         }
@@ -172,12 +203,20 @@ public class JobService {
         locked.setStatus(JobStatus.RUNNING);
         locked.setStartedAt(LocalDateTime.now());
         locked.setErrorMessage(null);
+
+        recordJobAudit(
+                locked,
+                "JOB_STARTED",
+                "Job execution started: " + locked.getJobType() + ".",
+                AuditLogService.SUCCESS);
+
         return Optional.of(locked);
     }
 
     @Transactional
     public void requeueIfRunning(Long jobId) {
         ComputeJob job = jobRepository.findByIdForUpdate(jobId).orElse(null);
+
         if (job == null || job.getStatus() != JobStatus.RUNNING) {
             return;
         }
@@ -189,6 +228,27 @@ public class JobService {
     @Transactional
     public int failOrphanedRunningJobs() {
         return jobRepository.failOrphanedRunningJobs(RESTART_FAILURE_MESSAGE);
+    }
+
+    private void recordJobAudit(
+            ComputeJob job,
+            String action,
+            String description,
+            String outcome) {
+
+        AppUser actor = userRepository.findById(job.getOwnerUserId())
+                .orElse(null);
+
+        auditLogService.record(
+                job.getOwnerUserId(),
+                actor != null ? actor.getUsername() : null,
+                actor != null ? actor.getUniqueUserId() : null,
+                action,
+                "JOB",
+                job.getId(),
+                null,
+                description,
+                outcome);
     }
 
     JobResponse toResponse(ComputeJob job) {
@@ -240,6 +300,7 @@ public class JobService {
 
             payload.put("fileId", storedFile.getId());
             payload.put("originalFilename", storedFile.getOriginalFilename());
+
         } else if (jobType == JobType.BATCH_SUM) {
             if (request.values() == null || request.values().isEmpty()) {
                 throw new ResponseStatusException(
