@@ -26,6 +26,9 @@ public class StoredFile {
     @Column(nullable = false)
     private Long fileSize;
 
+    @Column(name = "compressed", nullable = false)
+    private boolean compressed;
+
     @Column(nullable = false)
     private LocalDateTime uploadedAt;
 

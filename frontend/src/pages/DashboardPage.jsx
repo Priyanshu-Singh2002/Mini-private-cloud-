@@ -10,11 +10,12 @@ import {
   LayoutDashboard,
   LogOut,
   RefreshCw,
+  ScanText,
   Shield,
   Trash2,
   Upload,
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { deleteFile, downloadFile, getFiles, uploadFile } from '../api/files'
 import { getMyStorageUsage } from '../api/storage'
@@ -308,10 +309,21 @@ export default function DashboardPage() {
         </div>
 
         <nav aria-label="Primary">
-          <a className="nav-item is-active" href="/dashboard" aria-current="page">
+          <NavLink
+            to="/dashboard"
+            end
+            className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+          >
             <LayoutDashboard size={18} />
             Overview
-          </a>
+          </NavLink>
+          <NavLink
+            to="/dashboard/image-to-text"
+            className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+          >
+            <ScanText size={18} />
+            Image to Text
+          </NavLink>
         </nav>
 
         <p className="sidebar-note">

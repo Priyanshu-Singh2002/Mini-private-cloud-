@@ -9,6 +9,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import AdminDashboardPage from './pages/AdminDashboardPage'
 import AdminAuditHistoryPage from './pages/AdminAuditHistoryPage'
 import DashboardPage from './pages/DashboardPage'
+import OcrPage from './pages/OcrPage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import { useAuth } from './hooks/useAuth'
@@ -40,6 +41,7 @@ export default function App() {
 
       <Route element={<ProtectedRoute />}>
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/dashboard/image-to-text" element={<OcrPage />} />
       </Route>
 
       <Route element={<AdminRoute />}>
