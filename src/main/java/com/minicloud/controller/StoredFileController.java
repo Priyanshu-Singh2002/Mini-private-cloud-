@@ -13,10 +13,15 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.zip.InflaterInputStream;
 
 @RestController
 @RequestMapping("/api/files")
@@ -31,12 +36,14 @@ public class StoredFileController {
     @PostMapping("/upload")
     public ResponseEntity<StoredFile> uploadFile(
             @AuthenticationPrincipal Jwt jwt,
-            @RequestParam("file") MultipartFile file) {
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false, defaultValue = "BALANCED") String compressionLevel,
+            @RequestParam(required = false) String extractedText) {
 
         Long userId = getUserId(jwt);
 
         StoredFile storedFile =
-                storedFileService.uploadFile(userId, file);
+                storedFileService.uploadFile(userId, file, compressionLevel, extractedText);
 
         return ResponseEntity.ok(storedFile);
     }
@@ -52,7 +59,7 @@ public class StoredFileController {
     }
 
     @GetMapping("/{id}/download")
-    public ResponseEntity<Resource> downloadFile(
+    public ResponseEntity<?> downloadFile(
             @AuthenticationPrincipal Jwt jwt,
             @PathVariable Long id) {
 
@@ -60,11 +67,6 @@ public class StoredFileController {
 
         StoredFile storedFile =
                 storedFileService.getUserFile(userId, id);
-
-        Path filePath =
-                storedFileService.getDownloadPath(userId, id);
-
-        Resource resource = new FileSystemResource(filePath);
 
         String contentType = storedFile.getContentType();
 
@@ -80,6 +82,33 @@ public class StoredFileController {
                         storedFile.getOriginalFilename(),
                         StandardCharsets.UTF_8)
                 .build();
+
+        if (storedFile.isCompressed()) {
+            Path filePath =
+                    storedFileService.getDownloadPath(userId, id);
+            long contentLength = storedFile.getOriginalSize() != null
+                    ? storedFile.getOriginalSize()
+                    : storedFile.getFileSize();
+
+            return ResponseEntity.ok()
+                    .contentType(mediaType)
+                    .contentLength(contentLength)
+                    .header(
+                            HttpHeaders.CONTENT_DISPOSITION,
+                            disposition.toString())
+                    .body((StreamingResponseBody) outputStream -> {
+                        try (InputStream input =
+                                 new InflaterInputStream(
+                                         Files.newInputStream(filePath))) {
+                            input.transferTo(outputStream);
+                        }
+                    });
+        }
+
+        Path filePath =
+                storedFileService.getDownloadPath(userId, id);
+
+        Resource resource = new FileSystemResource(filePath);
 
         return ResponseEntity.ok()
                 .contentType(mediaType)

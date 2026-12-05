@@ -14,8 +14,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -264,5 +272,116 @@ class StoredFileServiceTest {
                 } finally {
                         executor.shutdownNow();
                 }
+        }
+
+        @Test
+        void compressedNonImageUploadStoresSmallerBytesOnDisk() {
+                MockMultipartFile upload = new MockMultipartFile(
+                                "file", "data.bin", "application/octet-stream",
+                                "hello world hello world".getBytes(StandardCharsets.UTF_8));
+
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                FileStorageService.StorageResult result =
+                                new FileStorageService.StorageResult(
+                                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                                                50L, 1000L, true, "BALANCED");
+                when(fileStorageService.storeFile(
+                                eq(upload), eq("BALANCED"),
+                                eq("application/octet-stream"), eq("data.bin")))
+                                .thenReturn(result);
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                StoredFile saved =
+                                storedFileService.uploadFile(2L, upload, "BALANCED", null);
+
+                assertEquals("data.bin", saved.getOriginalFilename());
+                assertEquals(50L, saved.getFileSize());
+                assertEquals(1000L, saved.getOriginalSize());
+                assertTrue(saved.isCompressed());
+                assertEquals("BALANCED", saved.getCompressionLevel());
+                verify(storageQuotaService)
+                                .enforceQuotaForUpload(2L, upload.getSize());
+                verify(fileStorageService)
+                                .storeFile(eq(upload), eq("BALANCED"),
+                                                eq("application/octet-stream"), eq("data.bin"));
+        }
+
+        @Test
+        void compressedFileDownloadReturnsExactOriginalBytes() throws Exception {
+                String original = "The quick brown fox jumps over the lazy dog. ";
+                byte[] originalBytes = original.repeat(200)
+                                .getBytes(StandardCharsets.UTF_8);
+
+                Path tempFile = Files.createTempFile("compressed-download-", ".bin");
+                try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                                 DeflaterOutputStream deflater =
+                                         new DeflaterOutputStream(
+                                                 bos, new Deflater(Deflater.DEFAULT_COMPRESSION))) {
+                    deflater.write(originalBytes);
+                    deflater.finish();
+                    Files.write(tempFile, bos.toByteArray());
+                }
+
+                StoredFile storedFile = new StoredFile();
+                storedFile.setUserId(2L);
+                storedFile.setOriginalFilename("data.bin");
+                storedFile.setStoredFilename(
+                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                storedFile.setContentType("application/octet-stream");
+                storedFile.setFileSize((long) Files.size(tempFile));
+                storedFile.setOriginalSize((long) originalBytes.length);
+                storedFile.setCompressed(true);
+                storedFile.setCompressionLevel("BALANCED");
+
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(storedFile));
+                when(fileStorageService.loadFile(
+                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"))
+                                .thenReturn(tempFile);
+
+                try (InputStream in =
+                                storedFileService.getDownloadInputStream(2L, 1L)) {
+                        byte[] downloaded = in.readAllBytes();
+                        assertArrayEquals(originalBytes, downloaded);
+                }
+                Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void imageUploadSkipsCompressionEvenWhenLevelRequested() {
+                MockMultipartFile png = new MockMultipartFile(
+                                "file", "photo.png", "image/png", new byte[2000]);
+                MockMultipartFile jpg = new MockMultipartFile(
+                                "file", "photo.jpg", "image/jpeg", new byte[2000]);
+
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                FileStorageService.StorageResult raw =
+                                new FileStorageService.StorageResult(
+                                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                                                2000L, 2000L, false, null);
+                when(fileStorageService.storeFile(
+                                eq(png), eq("MAX"), eq("image/png"), eq("photo.png")))
+                                .thenReturn(raw);
+                when(fileStorageService.storeFile(
+                                eq(jpg), eq("MAX"), eq("image/jpeg"), eq("photo.jpg")))
+                                .thenReturn(raw);
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                StoredFile savedPng =
+                                storedFileService.uploadFile(2L, png, "MAX", null);
+                StoredFile savedJpg =
+                                storedFileService.uploadFile(2L, jpg, "MAX", null);
+
+                assertFalse(savedPng.isCompressed());
+                assertEquals(2000L, savedPng.getFileSize());
+                assertEquals(2000L, savedPng.getOriginalSize());
+                assertNull(savedPng.getCompressionLevel());
+
+                assertFalse(savedJpg.isCompressed());
+                assertEquals(2000L, savedJpg.getFileSize());
+                assertEquals(2000L, savedJpg.getOriginalSize());
+                assertNull(savedJpg.getCompressionLevel());
         }
 }

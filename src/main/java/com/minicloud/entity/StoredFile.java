@@ -29,6 +29,23 @@ public class StoredFile {
     @Column(nullable = false)
     private LocalDateTime uploadedAt;
 
+    /**
+     * Actual number of bytes stored on disk. Equals {@link #fileSize} for
+     * uncompressed files and the compressed byte size for compressed files.
+     * {@link StorageQuotaService} tracks this value.
+     */
+    @Column(nullable = true)
+    private Long originalSize;
+
+    @Column(nullable = false)
+    private boolean compressed = false;
+
+    @Column(nullable = true)
+    private String compressionLevel;
+
+    @Column(length = 10000, nullable = true)
+    private String extractedText;
+
     public StoredFile() {
     }
 
@@ -89,5 +106,37 @@ public class StoredFile {
 
     public void setUploadedAt(LocalDateTime uploadedAt) {
         this.uploadedAt = uploadedAt;
+    }
+
+    public Long getOriginalSize() {
+        return originalSize;
+    }
+
+    public void setOriginalSize(Long originalSize) {
+        this.originalSize = originalSize;
+    }
+
+    public boolean isCompressed() {
+        return compressed;
+    }
+
+    public void setCompressed(boolean compressed) {
+        this.compressed = compressed;
+    }
+
+    public String getCompressionLevel() {
+        return compressionLevel;
+    }
+
+    public void setCompressionLevel(String compressionLevel) {
+        this.compressionLevel = compressionLevel;
+    }
+
+    public String getExtractedText() {
+        return extractedText;
+    }
+
+    public void setExtractedText(String extractedText) {
+        this.extractedText = extractedText;
     }
 }
