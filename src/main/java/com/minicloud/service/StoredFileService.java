@@ -10,13 +10,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
-import java.util.zip.InflaterInputStream;
 
 @Service
 public class StoredFileService {
@@ -87,57 +83,6 @@ public class StoredFileService {
         }
     }
 
-    public StoredFile uploadFile(
-            Long userId,
-            MultipartFile file,
-            String compressionLevel,
-            String extractedText) {
-
-        String originalFilename = file == null ? null : file.getOriginalFilename();
-
-        try {
-            if (userId == null) {
-                throw new IllegalArgumentException(
-                        "Authenticated user is required.");
-            }
-
-            if (file == null || file.isEmpty()) {
-                throw new IllegalArgumentException(
-                        "Please select a non-empty file.");
-            }
-
-            if (originalFilename == null || originalFilename.isBlank()) {
-                throw new IllegalArgumentException(
-                        "Filename is required.");
-            }
-
-            String contentType = file.getContentType();
-
-            if (contentType == null || contentType.isBlank()) {
-                contentType = "application/octet-stream";
-            }
-
-            synchronized (storageQuotaService.lockForUser(userId)) {
-                return self.storeWithinQuotaWithOptions(
-                        userId,
-                        file,
-                        originalFilename,
-                        contentType,
-                        compressionLevel,
-                        extractedText);
-            }
-        } catch (RuntimeException ex) {
-            auditFile(
-                    userId,
-                    null,
-                    fileName(originalFilename),
-                    "FILE_UPLOADED",
-                    "File upload failed. " + safeReason(ex),
-                    AuditLogService.FAILURE);
-            throw ex;
-        }
-    }
-
     @Transactional
     public StoredFile storeWithinQuota(
             Long userId,
@@ -145,7 +90,6 @@ public class StoredFileService {
             String originalFilename,
             String contentType) {
 
-        // Backwards-compatible entry point: raw storage, no compression.
         storageQuotaService.enforceQuotaForUpload(userId, file.getSize());
 
         String storedFilename = fileStorageService.storeFile(file);
@@ -173,64 +117,6 @@ public class StoredFileService {
             // Avoid leaving an orphaned file if metadata saving fails.
             try {
                 fileStorageService.deleteFile(storedFilename);
-            } catch (RuntimeException cleanupException) {
-                ex.addSuppressed(cleanupException);
-            }
-
-            throw ex;
-        }
-    }
-
-    @Transactional
-    public StoredFile storeWithinQuotaWithOptions(
-            Long userId,
-            MultipartFile file,
-            String originalFilename,
-            String contentType,
-            String compressionLevel,
-            String extractedText) {
-
-        storageQuotaService.enforceQuotaForUpload(userId, file.getSize());
-
-        FileStorageService.StorageResult result =
-                fileStorageService.storeFile(
-                        file,
-                        compressionLevel,
-                        contentType,
-                        originalFilename);
-
-        try {
-            StoredFile storedFile = new StoredFile();
-            storedFile.setUserId(userId);
-            storedFile.setOriginalFilename(
-                    Path.of(originalFilename).getFileName().toString());
-            storedFile.setStoredFilename(result.storedFilename());
-            storedFile.setContentType(contentType);
-            // fileSize tracks the actual bytes stored on disk.
-            storedFile.setFileSize(result.sizeOnDisk());
-            storedFile.setOriginalSize(result.originalSize());
-            storedFile.setCompressed(result.compressed());
-            storedFile.setCompressionLevel(result.compressionLevel());
-            storedFile.setExtractedText(extractedText);
-
-            StoredFile saved = storedFileRepository.save(storedFile);
-            auditFile(
-                    userId,
-                    saved.getId(),
-                    saved.getOriginalFilename(),
-                    "FILE_UPLOADED",
-                    "Uploaded file " + saved.getOriginalFilename()
-                            + (saved.isCompressed()
-                                    ? " (compressed " + result.sizeOnDisk()
-                                    + " of " + result.originalSize() + " bytes)"
-                                    : "") + ".",
-                    AuditLogService.SUCCESS);
-            return saved;
-
-        } catch (RuntimeException ex) {
-            // Avoid leaving an orphaned file if metadata saving fails.
-            try {
-                fileStorageService.deleteFile(result.storedFilename());
             } catch (RuntimeException cleanupException) {
                 ex.addSuppressed(cleanupException);
             }
@@ -283,25 +169,6 @@ public class StoredFileService {
         StoredFile storedFile = getUserFile(userId, fileId);
         return fileStorageService.loadFile(
                 storedFile.getStoredFilename());
-    }
-
-    /**
-     * Returns the download stream for the file. If the stored file is
-     * compressed, the stream is transparently decompressed on the fly so the
-     * caller receives the exact original uncompressed bytes.
-     */
-    public InputStream getDownloadInputStream(Long userId, Long fileId)
-            throws IOException {
-        StoredFile storedFile = getUserFile(userId, fileId);
-        Path filePath = fileStorageService.loadFile(
-                storedFile.getStoredFilename());
-        InputStream input = Files.newInputStream(filePath);
-        if (storedFile.isCompressed()) {
-            // DeflaterOutputStream writes raw deflate data, which an
-            // InflaterInputStream reads back to the exact original bytes.
-            return new InflaterInputStream(input);
-        }
-        return input;
     }
 
     public StoredFile openDownload(Long userId, Long fileId) {

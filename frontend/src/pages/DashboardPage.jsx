@@ -1,6 +1,5 @@
 
 import { useCallback, useEffect, useState } from 'react'
-import Tesseract from 'tesseract.js'
 import {
   Cloud,
   Cpu,
@@ -14,7 +13,6 @@ import {
   Shield,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
@@ -70,17 +68,6 @@ export default function DashboardPage() {
   const [busyJobId, setBusyJobId] = useState(null)
   const [jobError, setJobError] = useState('')
   const [jobNotice, setJobNotice] = useState('')
-
-  const [compressionLevel, setCompressionLevel] = useState('BALANCED')
-  const [selectedFile, setSelectedFile] = useState(null)
-  const [showOcrModal, setShowOcrModal] = useState(false)
-  const [ocrFile, setOcrFile] = useState(null)
-  const [ocrImageUrl, setOcrImageUrl] = useState(null)
-  const [ocrText, setOcrText] = useState('')
-  const [ocrProgress, setOcrProgress] = useState(0)
-  const [ocrLoading, setOcrLoading] = useState(false)
-  const [ocrError, setOcrError] = useState('')
-  const [viewTextFileId, setViewTextFileId] = useState(null)
 
   const loadUsage = useCallback(async () => {
     try {
@@ -165,103 +152,31 @@ export default function DashboardPage() {
     }
   }, [loadJobs])
 
-  useEffect(() => {
-    if (!ocrFile) return
-    let cancelled = false
-    ;(async () => {
-      try {
-        const { data } = await Tesseract.recognize(ocrFile, 'eng', (progress) => {
-          if (!cancelled) {
-            setOcrProgress(Math.round((progress.progress || 0) * 100))
-          }
-        })
-        if (!cancelled) {
-          setOcrText(data.text || '')
-          setOcrLoading(false)
-        }
-      } catch {
-        if (!cancelled) {
-          setOcrError('OCR extraction failed. You can still upload without extracted text.')
-          setOcrText('')
-          setOcrLoading(false)
-        }
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [ocrFile])
-
   function handleLogout() {
     logout()
     navigate('/login', { replace: true })
   }
 
-  const isImageFile = (file) =>
-    Boolean(file) && Boolean(file.type) && file.type.startsWith('image/')
-
   async function handleUpload(event) {
     const input = event.target
-    const file = input.files?.[0]
+    const selectedFile = input.files?.[0]
 
-    setSelectedFile(file)
-    if (!file) return
+    if (!selectedFile) return
 
+    setUploading(true)
     setError('')
     setNotice('')
 
-    if (isImageFile(file)) {
-      // Intercept image uploads for client-side OCR preview before anything
-      // is sent to the backend or counted against storage quota.
-      setOcrImageUrl(URL.createObjectURL(file))
-      setOcrFile(file)
-      setOcrText('')
-      setOcrProgress(0)
-      setOcrLoading(true)
-      setOcrError('')
-      setShowOcrModal(true)
-      input.value = ''
-      return
-    }
-
-    await performUpload(file, compressionLevel, null)
-    input.value = ''
-  }
-
-  async function performUpload(file, level, extractedText) {
-    setUploading(true)
-    setError('')
     try {
-      await uploadFile(file, level, extractedText)
-      setNotice(`"${file.name}" uploaded successfully.`)
+      await uploadFile(selectedFile)
+      setNotice(`"${selectedFile.name}" uploaded successfully.`)
       await loadFiles(false)
     } catch (err) {
       setError(getApiErrorMessage(err))
     } finally {
       setUploading(false)
+      input.value = ''
     }
-  }
-
-  async function handleConfirmOcr() {
-    setShowOcrModal(false)
-    if (!ocrFile) return
-    await performUpload(ocrFile, compressionLevel, ocrText || null)
-    resetOcrState()
-  }
-
-  function handleCancelOcr() {
-    if (ocrImageUrl) URL.revokeObjectURL(ocrImageUrl)
-    resetOcrState()
-  }
-
-  function resetOcrState() {
-    setOcrFile(null)
-    setOcrImageUrl(null)
-    setOcrText('')
-    setOcrProgress(0)
-    setOcrLoading(false)
-    setOcrError('')
-    setShowOcrModal(false)
   }
 
   async function handleDownload(file) {
@@ -509,55 +424,6 @@ export default function DashboardPage() {
                     hidden
                   />
                 </label>
-
-                <div
-                  className="field"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginLeft: 16,
-                    paddingLeft: 16,
-                    borderLeft: '1px solid var(--border)',
-                  }}
-                >
-                  <label
-                    htmlFor="compressionLevel"
-                    style={{
-                      fontSize: 0.85,
-                      color: 'var(--text-muted)',
-                      margin: 0,
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    Compression
-                  </label>
-                  <select
-                    id="compressionLevel"
-                    value={compressionLevel}
-                    disabled={uploading || isImageFile(selectedFile)}
-                    onChange={(event) => setCompressionLevel(event.target.value)}
-                    style={{
-                      fontSize: 0.9,
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      padding: '6px 10px',
-                      background: '#fff',
-                      color: 'var(--text)',
-                      cursor: isImageFile(selectedFile) ? 'not-allowed' : 'pointer',
-                    }}
-                  >
-                    <option value="NONE">None</option>
-                    <option value="FAST">Fast</option>
-                    <option value="BALANCED">Balanced</option>
-                    <option value="MAX">Maximum</option>
-                  </select>
-                  {isImageFile(selectedFile) && (
-                    <span style={{ fontSize: 0.8, color: '#5b6780' }}>
-                      Images are excluded from compression
-                    </span>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -592,72 +458,9 @@ export default function DashboardPage() {
 
                     <div className="file-details">
                       <strong>{file.originalFilename}</strong>
-                      {file.compressed && (
-                        <span
-                          className="compression-badge"
-                          style={{
-                            marginLeft: 8,
-                            fontSize: 0.75,
-                            padding: '2px 8px',
-                            borderRadius: 10,
-                            border: '1px solid var(--border)',
-                            background: '#f7f8fc',
-                            color: 'var(--text-muted)',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          Compressed:{' '}
-                          {formatBytes(
-                            file.originalSize ?? file.fileSize,
-                          )} → {formatBytes(file.fileSize)}
-                        </span>
-                      )}
-                      <br />
                       <small>
                         {formatBytes(file.fileSize)} · {formatDate(file.uploadedAt)}
                       </small>
-                      {file.extractedText && (
-                        <button
-                          type="button"
-                          className="ghost-button"
-                          style={{ marginTop: 4, fontSize: 0.85 }}
-                          onClick={() =>
-                            setViewTextFileId(
-                              viewTextFileId === file.id ? null : file.id,
-                            )
-                          }
-                        >
-                          {viewTextFileId === file.id
-                            ? 'Hide extracted text'
-                            : 'View extracted text'}
-                        </button>
-                      )}
-                      {viewTextFileId === file.id && file.extractedText && (
-                        <div style={{ marginTop: 6 }}>
-                          <label
-                            style={{ fontSize: 0.8, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}
-                          >
-                            Extracted text
-                          </label>
-                          <textarea
-                            readOnly
-                            value={file.extractedText}
-                            onChange={() => {}}
-                            style={{
-                              width: '100%',
-                              height: 80,
-                              fontFamily: 'ui-monospace, Consolas, monospace',
-                              fontSize: 0.85,
-                              border: '1px solid var(--border)',
-                              borderRadius: 6,
-                              padding: 8,
-                              background: '#f7f8fc',
-                              color: 'var(--text)',
-                              resize: 'vertical',
-                            }}
-                          />
-                        </div>
-                      )}
                     </div>
 
                     <div className="file-row-actions">
@@ -688,122 +491,6 @@ export default function DashboardPage() {
               </div>
             )}
           </section>
-
-          {showOcrModal && (
-            <div
-              style={{
-                position: 'fixed',
-                inset: 0,
-                zIndex: 50,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 24,
-                background: 'rgba(15, 23, 42, 0.55)',
-              }}
-              role="dialog"
-              aria-modal="true"
-              aria-label="Preview and edit OCR text before upload"
-              onClick={(event) => {
-                if (event.target === event.currentTarget) handleCancelOcr()
-              }}
-            >
-              <div
-                style={{
-                  background: '#fff',
-                  borderRadius: 12,
-                  width: 'min(640px, 92vw)',
-                  maxHeight: '90vh',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 14,
-                  padding: 22,
-                  boxShadow: '0 20px 50px rgba(15, 23, 42, 0.3)',
-                }}
-              >
-                <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-                  <img
-                    src={ocrImageUrl}
-                    alt="Image preview"
-                    style={{
-                      width: 96,
-                      height: 96,
-                      objectFit: 'cover',
-                      borderRadius: 8,
-                      border: '1px solid var(--border)',
-                      background: '#f7f8fc',
-                    }}
-                  />
-                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ fontWeight: 700 }}>
-                      {ocrFile?.name}
-                    </div>
-                    {ocrLoading ? (
-                      <div style={{ fontSize: 0.85, color: '#5b6780' }}>
-                        Extracting text from image… {ocrProgress}%
-                      </div>
-                    ) : ocrError ? (
-                      <div style={{ fontSize: 0.85, color: '#b42318' }}>
-                        {ocrError}
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: 0.85, color: '#5b6780' }}>
-                        Text extracted. Review and correct below.
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <textarea
-                  value={ocrText}
-                  onChange={(event) => setOcrText(event.target.value)}
-                  style={{
-                    width: '100%',
-                    height: 170,
-                    fontFamily: 'ui-monospace, Consolas, monospace',
-                    fontSize: 0.9,
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    padding: 10,
-                    resize: 'vertical',
-                  }}
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
-                  <button
-                    type="button"
-                    onClick={handleCancelOcr}
-                    disabled={ocrLoading || uploading}
-                    style={{
-                      padding: '8px 16px',
-                      borderRadius: 8,
-                      border: '1px solid var(--border)',
-                      background: '#fff',
-                      color: 'var(--text)',
-                      cursor: 'pointer',
-                      fontSize: 0.95,
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirmOcr}
-                    disabled={ocrLoading || uploading}
-                    style={{
-                      padding: '8px 18px',
-                      borderRadius: 8,
-                      border: 'none',
-                      background: '#2563eb',
-                      color: '#fff',
-                      cursor: 'pointer',
-                      fontSize: 0.95,
-                    }}
-                  >
-                    {ocrLoading ? 'Extracting…' : 'Confirm & Upload'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           <section className="welcome-card">
             <div className="file-section-heading">

@@ -5,15 +5,9 @@ export function getFiles() {
   return client.get('/files')
 }
 
-export function uploadFile(file, compressionLevel = 'BALANCED', extractedText = null) {
+export function uploadFile(file) {
   const formData = new FormData()
   formData.append('file', file)
-  if (compressionLevel) {
-    formData.append('compressionLevel', compressionLevel)
-  }
-  if (extractedText) {
-    formData.append('extractedText', extractedText)
-  }
 
   return client.post('/files/upload', formData, {
     headers: {
