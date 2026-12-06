@@ -10,6 +10,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import com.minicloud.dto.LoginRequest;
 import com.minicloud.dto.LoginResponse;
+import com.minicloud.dto.SessionActivityResponse;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -37,7 +38,12 @@ public class AuthController {
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void logout(@AuthenticationPrincipal Jwt jwt) {
-        authService.logout(userId(jwt));
+        authService.logout(userId(jwt), sessionId(jwt));
+    }
+
+    @PostMapping("/activity")
+    public SessionActivityResponse recordActivity(@AuthenticationPrincipal Jwt jwt) {
+        return authService.recordActivity(userId(jwt), sessionId(jwt));
     }
 
     private static Long userId(Jwt jwt) {
@@ -51,5 +57,9 @@ public class AuthController {
         }
 
         return null;
+    }
+
+    private static String sessionId(Jwt jwt) {
+        return jwt == null ? null : jwt.getClaimAsString("sessionId");
     }
 }

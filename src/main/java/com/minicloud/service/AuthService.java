@@ -5,7 +5,9 @@ import com.minicloud.dto.LoginRequest;
 import com.minicloud.dto.LoginResponse;
 import com.minicloud.dto.RegisterRequest;
 import com.minicloud.dto.RegisterResponse;
+import com.minicloud.dto.SessionActivityResponse;
 import com.minicloud.entity.AppUser;
+import com.minicloud.entity.UserSession;
 import com.minicloud.repository.AppUserRepository;
 import com.minicloud.security.JwtService;
 
@@ -13,6 +15,7 @@ import java.util.Locale;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncodingException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -24,16 +27,19 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final AuditLogService auditLogService;
+    private final UserSessionService sessionService;
 
     public AuthService(
             AppUserRepository userRepository,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
-            AuditLogService auditLogService) {
+            AuditLogService auditLogService,
+            UserSessionService sessionService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.auditLogService = auditLogService;
+        this.sessionService = sessionService;
     }
 
     @Transactional
@@ -199,11 +205,20 @@ public class AuthService {
                     "Invalid Unique User ID or password.");
         }
 
-        String token = jwtService.generateToken(
-                user.getId(),
-                user.getUsername(),
-                user.getEmail(),
-                user.getRole());
+        UserSession session = sessionService.create(user.getId());
+        String token;
+        try {
+            token = jwtService.generateToken(
+                    user.getId(),
+                    user.getUsername(),
+                    user.getEmail(),
+                    user.getRole(),
+                    session.getId(),
+                    session.getMaxExpiresAt());
+        } catch (JwtEncodingException exception) {
+            sessionService.revoke(session.getId(), user.getId());
+            throw exception;
+        }
 
         auditLogService.record(
                 user.getId(),
@@ -221,11 +236,14 @@ public class AuthService {
                 user.getUsername(),
                 user.getEmail(),
                 user.getRole(),
-                token);
+                token,
+                session.getExpiresAt(),
+                session.getMaxExpiresAt(),
+                sessionService.getIdleTimeoutSeconds());
     }
 
     @Transactional
-    public void logout(Long userId) {
+    public void logout(Long userId, String sessionId) {
         if (userId == null) {
             auditLogService.record(
                     null,
@@ -259,6 +277,8 @@ public class AuthService {
                     "Authenticated user was not found.");
         }
 
+        sessionService.revoke(sessionId, userId);
+
         auditLogService.record(
                 user.getId(),
                 user.getUsername(),
@@ -269,6 +289,15 @@ public class AuthService {
                 user.getUniqueUserId(),
                 "User " + user.getUsername() + " signed out.",
                 AuditLogService.SUCCESS);
+    }
+
+    @Transactional
+    public SessionActivityResponse recordActivity(Long userId, String sessionId) {
+        UserSession session = sessionService.recordActivity(sessionId, userId);
+        return new SessionActivityResponse(
+                session.getExpiresAt(),
+                session.getMaxExpiresAt(),
+                sessionService.getIdleTimeoutSeconds());
     }
 
     private void failRegistration(RegisterRequest request, String reason) {

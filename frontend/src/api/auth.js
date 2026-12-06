@@ -32,3 +32,7 @@ export function login({ uniqueUserId, password }) {
 export function logoutRequest() {
   return client.post('/auth/logout')
 }
+
+export function recordActivity() {
+  return client.post('/auth/activity')
+}

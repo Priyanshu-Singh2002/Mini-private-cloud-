@@ -4,6 +4,7 @@ package com.minicloud.controller;
 import com.minicloud.dto.LoginResponse;
 import com.minicloud.dto.RegisterResponse;
 import com.minicloud.service.AuthService;
+import com.minicloud.service.UserSessionService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +30,9 @@ class AuthControllerTest {
 
     @MockitoBean
     private AuthService authService;
+
+    @MockitoBean
+    private UserSessionService userSessionService;
 
     @Test
     void registerShouldReturn201() throws Exception {
@@ -98,7 +102,10 @@ class AuthControllerTest {
     void loginShouldReturn200() throws Exception {
         when(authService.login(any()))
                 .thenReturn(new LoginResponse(
-                        1L, "sanu", "sanu@example.com", "USER","test.jwt.token"
+                1L, "sanu", "sanu@example.com", "USER", "test.jwt.token",
+                java.time.Instant.now().plusSeconds(900),
+                java.time.Instant.now().plusSeconds(28800),
+                900
                 ));
 
         mockMvc.perform(post("/api/auth/login")

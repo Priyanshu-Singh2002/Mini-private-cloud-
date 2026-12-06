@@ -7,6 +7,7 @@ import com.minicloud.dto.AuditLogResponse;
 import com.minicloud.entity.AppUser;
 import com.minicloud.repository.AppUserRepository;
 import com.minicloud.service.AdminAuditLogService;
+import com.minicloud.service.UserSessionService;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -35,6 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -59,6 +62,9 @@ class AdminAuditLogAuthorizationTest {
     @MockitoBean
     private AppUserRepository appUserRepository;
 
+    @MockitoBean
+    private UserSessionService userSessionService;
+
     @BeforeEach
     void setUp() {
         AppUser activeUser = new AppUser();
@@ -69,6 +75,7 @@ class AdminAuditLogAuthorizationTest {
 
         when(appUserRepository.findById(1L)).thenReturn(Optional.of(activeUser));
         when(appUserRepository.findById(2L)).thenReturn(Optional.of(activeUser));
+        when(userSessionService.isValid(any(), any())).thenReturn(true);
     }
 
     @Test
@@ -106,7 +113,8 @@ class AdminAuditLogAuthorizationTest {
                         .param("search", "alice")
                         .param("fromDate", "2026-11-01")
                         .param("toDate", "2026-11-24")
-                        .with(jwt().jwt(jwt -> jwt.claim("userId", 1L).claim("role", "ADMIN"))
+                        .with(jwt().jwt(jwt -> jwt.claim("userId", 1L).claim("role", "ADMIN")
+                                        .claim("sessionId", "test-session"))
                                 .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(7))
@@ -125,7 +133,8 @@ class AdminAuditLogAuthorizationTest {
     @Test
     void nonAdminCannotListAuditHistory() throws Exception {
         mockMvc.perform(get("/api/admin/audit-logs")
-                        .with(jwt().jwt(jwt -> jwt.claim("userId", 2L).claim("role", "USER"))
+                        .with(jwt().jwt(jwt -> jwt.claim("userId", 2L).claim("role", "USER")
+                                        .claim("sessionId", "test-session"))
                                 .authorities(new SimpleGrantedAuthority("ROLE_USER"))))
                 .andExpect(status().isForbidden());
 
@@ -152,22 +161,28 @@ class AdminAuditLogAuthorizationTest {
                 eq("USER_APPROVED"), isNull(), eq("alice"),
                 eq(LocalDate.of(2026, 11, 1)), isNull(), any());
 
-        mockMvc.perform(get("/api/admin/audit-logs/export")
+        MvcResult result = mockMvc.perform(get("/api/admin/audit-logs/export")
                         .param("action", "USER_APPROVED")
                         .param("search", "alice")
                         .param("fromDate", "2026-11-01")
-                        .with(jwt().jwt(jwt -> jwt.claim("userId", 1L).claim("role", "ADMIN"))
+                        .with(jwt().jwt(jwt -> jwt.claim("userId", 1L).claim("role", "ADMIN")
+                                        .claim("sessionId", "test-session"))
                                 .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, org.hamcrest.Matchers.containsString("audit-logs.csv")))
                 .andExpect(content().contentTypeCompatibleWith("text/csv"))
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("id,actorUserId")));
     }
 
     @Test
     void nonAdminCannotExportAuditHistory() throws Exception {
         mockMvc.perform(get("/api/admin/audit-logs/export")
-                        .with(jwt().jwt(jwt -> jwt.claim("userId", 2L).claim("role", "USER"))
+                        .with(jwt().jwt(jwt -> jwt.claim("userId", 2L).claim("role", "USER")
+                                        .claim("sessionId", "test-session"))
                                 .authorities(new SimpleGrantedAuthority("ROLE_USER"))))
                 .andExpect(status().isForbidden());
 

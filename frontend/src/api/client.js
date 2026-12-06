@@ -20,4 +20,22 @@ client.interceptors.request.use((config) => {
   return config
 })
 
+client.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const url = error.config?.url ?? ''
+    const isPublicAuthRequest = /\/auth\/(login|register)$/.test(url)
+
+    if (
+      error.response?.status === 401 &&
+      !isPublicAuthRequest &&
+      localStorage.getItem(TOKEN_KEY)
+    ) {
+      window.dispatchEvent(new Event('minicloud:session-expired'))
+    }
+
+    return Promise.reject(error)
+  },
+)
+
 export default client

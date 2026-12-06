@@ -21,7 +21,7 @@ export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
 
-  const { persistUser, persistToken } = useAuth()
+  const { persistSession } = useAuth()
 
   const [uniqueUserId, setUniqueUserId] = useState('')
   const [password, setPassword] = useState('')
@@ -80,8 +80,7 @@ export default function LoginPage() {
         password,
       })
 
-      persistToken(data.token)
-      persistUser(data)
+      persistSession(data)
 
       navigate(data.role === 'ADMIN' ? '/admin' : '/dashboard', {
         replace: true,
@@ -133,6 +132,11 @@ export default function LoginPage() {
         <div className="alert alert-error" role="alert">
           <AlertCircle size={18} aria-hidden="true" />
           <span>{formError}</span>
+        </div>
+      )}
+      {location.state?.sessionExpired && (
+        <div className="alert alert-error" role="alert">
+          Your session has expired due to inactivity. Please log in again.
         </div>
       )}
 

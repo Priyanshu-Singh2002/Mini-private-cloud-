@@ -16,6 +16,8 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 
 import com.minicloud.security.AccountStatusFilter;
+import com.minicloud.security.UserSessionFilter;
+import com.minicloud.service.UserSessionService;
 
 @Configuration
 public class SecurityConfig {
@@ -47,15 +49,30 @@ public class SecurityConfig {
         }
 
         @Bean
+        public FilterRegistrationBean<UserSessionFilter> userSessionFilterRegistration(
+                        UserSessionFilter userSessionFilter) {
+                FilterRegistrationBean<UserSessionFilter> registration = new FilterRegistrationBean<>();
+                registration.setFilter(userSessionFilter);
+                registration.setEnabled(false);
+                return registration;
+        }
+
+        @Bean
         public AccountStatusFilter accountStatusFilter(
                         AppUserRepository userRepository) {
                 return new AccountStatusFilter(userRepository);
         }
 
         @Bean
+        public UserSessionFilter userSessionFilter(UserSessionService sessionService) {
+                return new UserSessionFilter(sessionService);
+        }
+
+        @Bean
         public SecurityFilterChain securityFilterChain(
                         HttpSecurity http,
                         AccountStatusFilter accountStatusFilter,
+                        UserSessionFilter userSessionFilter,
                         Converter<Jwt, ? extends AbstractAuthenticationToken> jwtAuthenticationConverter)
                         throws Exception {
 
@@ -77,7 +94,10 @@ public class SecurityConfig {
                                                                                 jwtAuthenticationConverter)))
                                 .addFilterAfter(
                                                 accountStatusFilter,
-                                                BearerTokenAuthenticationFilter.class);
+                                                BearerTokenAuthenticationFilter.class)
+                                .addFilterAfter(
+                                                userSessionFilter,
+                                                AccountStatusFilter.class);
 
                 return http.build();
         }

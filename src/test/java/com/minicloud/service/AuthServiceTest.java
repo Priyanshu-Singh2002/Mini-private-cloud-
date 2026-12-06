@@ -7,10 +7,12 @@ import com.minicloud.dto.LoginResponse;
 import com.minicloud.dto.RegisterRequest;
 import com.minicloud.dto.RegisterResponse;
 import com.minicloud.entity.AppUser;
+import com.minicloud.entity.UserSession;
 import com.minicloud.repository.AppUserRepository;
 import com.minicloud.security.JwtService;
 
 import java.util.Optional;
+import java.time.Instant;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,10 +47,14 @@ class AuthServiceTest {
         @Mock
         private JwtService jwtService;
 
+        @Mock
+        private UserSessionService sessionService;
+
         @InjectMocks
         private AuthService authService;
 
         private AppUser user;
+        private UserSession session;
 
         @BeforeEach
         void setUp() {
@@ -61,6 +67,18 @@ class AuthServiceTest {
                 user.setUniqueUserId("MC-ABCD2345");
                 user.setPasswordHash("encoded-password");
                 user.setStatus("ACTIVE");
+
+                Instant now = Instant.now();
+                session = new UserSession(
+                                "session-id",
+                                1L,
+                                now,
+                                now,
+                                now.plusSeconds(900),
+                                now.plusSeconds(28800),
+                                "ACTIVE");
+                lenient().when(sessionService.create(1L)).thenReturn(session);
+                lenient().when(sessionService.getIdleTimeoutSeconds()).thenReturn(900L);
         }
 
         @Test
@@ -201,7 +219,9 @@ class AuthServiceTest {
                                 1L,
                                 "testuser",
                                 "test@example.com",
-                                "USER")).thenReturn("test.jwt.token");
+                                "USER",
+                                "session-id",
+                                session.getMaxExpiresAt())).thenReturn("test.jwt.token");
 
                 LoginResponse response = authService.login(request);
 
@@ -209,11 +229,22 @@ class AuthServiceTest {
                 assertEquals("testuser", response.username());
                 assertEquals("test@example.com", response.email());
                 assertEquals("test.jwt.token", response.token());
+                assertEquals(900L, response.idleTimeoutSeconds());
 
                 verify(userRepository).findByUniqueUserId("MC-ABCD2345");
+                verify(sessionService).create(1L);
                 verify(passwordEncoder).matches(
                                 "password123",
                                 "encoded-password");
+        }
+
+        @Test
+        void logoutRevokesOnlyTheAuthenticatedSession() {
+                when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+                authService.logout(1L, "session-id");
+
+                verify(sessionService).revoke("session-id", 1L);
         }
 
         @Test
@@ -234,7 +265,9 @@ class AuthServiceTest {
                                 1L,
                                 "testuser",
                                 "test@example.com",
-                                "USER")).thenReturn("test.jwt.token");
+                                "USER",
+                                "session-id",
+                                session.getMaxExpiresAt())).thenReturn("test.jwt.token");
 
                 LoginResponse response = authService.login(request);
 
@@ -261,7 +294,7 @@ class AuthServiceTest {
 
                 verify(passwordEncoder, never()).matches(any(), any());
                 verify(jwtService, never()).generateToken(
-                                any(), any(), any(), any());
+                                any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -285,7 +318,7 @@ class AuthServiceTest {
                 assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
 
                 verify(jwtService, never()).generateToken(
-                                any(), any(), any(), any());
+                                any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -341,7 +374,7 @@ class AuthServiceTest {
                 verify(passwordEncoder, never()).matches(any(), any());
 
                 verify(jwtService, never()).generateToken(
-                                any(), any(), any(), any());
+                                any(), any(), any(), any(), any(), any());
         }
 
         @Test

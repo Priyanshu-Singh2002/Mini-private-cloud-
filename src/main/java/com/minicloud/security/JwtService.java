@@ -2,7 +2,6 @@
 package com.minicloud.security;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -15,7 +14,6 @@ import org.springframework.stereotype.Service;
 public class JwtService {
 
     private static final String ISSUER = "mini-cloud";
-    private static final long TOKEN_VALIDITY_MINUTES = 15;
 
     private final JwtEncoder jwtEncoder;
 
@@ -27,11 +25,11 @@ public class JwtService {
             Long userId,
             String username,
             String email,
-            String role) {
+            String role,
+            String sessionId,
+            Instant expiresAt) {
 
         Instant issuedAt = Instant.now();
-        Instant expiresAt = issuedAt.plus(
-                TOKEN_VALIDITY_MINUTES, ChronoUnit.MINUTES);
 
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(ISSUER)
@@ -41,6 +39,7 @@ public class JwtService {
                 .claim("userId", userId)
                 .claim("email", email)
                 .claim("role", role)
+                .claim("sessionId", sessionId)
                 .build();
 
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();

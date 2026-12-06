@@ -159,6 +159,72 @@ code {
   margin-bottom: 24px;
 }
 
+.session-timeout-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(11, 18, 32, 0.62);
+}
+
+.session-timeout-dialog {
+  width: min(100%, 440px);
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.session-timeout-dialog h2 {
+  margin-bottom: 10px;
+}
+
+.session-timeout-dialog p {
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.session-timeout-dialog .session-timeout-error {
+  margin-top: 12px;
+  color: var(--danger);
+}
+
+.session-timeout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.session-timeout-actions .primary-button,
+.session-timeout-actions .secondary-button {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.session-timeout-actions .primary-button {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.session-timeout-actions .secondary-button {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.session-timeout-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 form {
   display: grid;
   gap: 16px;
