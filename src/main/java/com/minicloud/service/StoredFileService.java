@@ -217,6 +217,54 @@ public class StoredFileService {
         }
     }
 
+    public StoredFile saveGeneratedPdf(
+            Long userId,
+            String originalFilename,
+            byte[] content) {
+        if (userId == null) {
+            throw new IllegalArgumentException(
+                    "Authenticated user is required.");
+        }
+        if (originalFilename == null
+                || !originalFilename.toLowerCase(Locale.ROOT).endsWith(".pdf")
+                || originalFilename.contains("/")
+                || originalFilename.contains("\\")
+                || originalFilename.contains("..")) {
+            throw new IllegalArgumentException("Invalid PDF filename.");
+        }
+        if (content == null || content.length == 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Generated PDF content is required.");
+        }
+
+        synchronized (storageQuotaService.lockForUser(userId)) {
+            return self.storeGeneratedPdfWithinQuota(
+                    userId,
+                    originalFilename,
+                    content);
+        }
+    }
+
+    @Transactional
+    public StoredFile storeGeneratedPdfWithinQuota(
+            Long userId,
+            String originalFilename,
+            byte[] content) {
+        storageQuotaService.enforceQuotaForUpload(userId, content.length);
+        String storedFilename = fileStorageService.storeBytes(
+                originalFilename,
+                content);
+        return persistStoredFile(
+                userId,
+                originalFilename,
+                "application/pdf",
+                content.length,
+                storedFilename,
+                "FILE_UPLOADED",
+                "Saved generated PDF " + originalFilename + ".");
+    }
+
     public StoredFile createCompressedCopy(
             Long userId,
             Long fileId,

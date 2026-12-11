@@ -96,6 +96,23 @@
 			<scope>test</scope>
 		</dependency>
 
+		<dependency>
+			<groupId>org.apache.pdfbox</groupId>
+			<artifactId>pdfbox</artifactId>
+			<version>3.0.8</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-ooxml</artifactId>
+			<version>6.0.0</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-scratchpad</artifactId>
+			<version>6.0.0</version>
+		</dependency>
 
 	</dependencies>
 
@@ -112,3 +129,5 @@
 
 
 <!-- .\mvnw.cmd spring-boot:run           app.session.idle-timeout-minutes  -->
+
+

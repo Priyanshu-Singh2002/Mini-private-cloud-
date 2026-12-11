@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Cloud,
-  Cpu,
   Archive,
   Download,
   File,
@@ -29,8 +28,8 @@ import {
   uploadFolder,
 } from '../api/files'
 import { getMyStorageUsage } from '../api/storage'
-import { cancelJob, getMyJobs, submitJob } from '../api/jobs'
 import { getApiErrorMessage } from '../api/errors'
+import JobProcessingPanel from '../components/JobProcessingPanel'
 
 const BYTES_PER_MB = 1024 * 1024
 const ZIP_OPTIONS_THRESHOLD = 50 * BYTES_PER_MB
@@ -55,11 +54,6 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
 }
 
-function jobStatusClass(status) {
-  const value = String(status || '').toLowerCase()
-  return `job-status is-${value}`
-}
-
 export default function DashboardPage() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -75,16 +69,6 @@ export default function DashboardPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [usage, setUsage] = useState(null)
-  const [jobs, setJobs] = useState([])
-  const [jobsLoading, setJobsLoading] = useState(true)
-  const [jobType, setJobType] = useState('TEXT_STATS')
-  const [jobPriority, setJobPriority] = useState('MEDIUM')
-  const [jobFileId, setJobFileId] = useState('')
-  const [jobValues, setJobValues] = useState('1, 2, 3, 4, 5')
-  const [submittingJob, setSubmittingJob] = useState(false)
-  const [busyJobId, setBusyJobId] = useState(null)
-  const [jobError, setJobError] = useState('')
-  const [jobNotice, setJobNotice] = useState('')
 
   const loadUsage = useCallback(async () => {
     try {
@@ -114,23 +98,6 @@ export default function DashboardPage() {
       }
     }
   }, [loadUsage])
-
-  const loadJobs = useCallback(async (showLoading = true) => {
-    if (showLoading) {
-      setJobsLoading(true)
-    }
-
-    try {
-      const { data } = await getMyJobs()
-      setJobs(Array.isArray(data) ? data : [])
-    } catch (err) {
-      setJobError(getApiErrorMessage(err))
-    } finally {
-      if (showLoading) {
-        setJobsLoading(false)
-      }
-    }
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -162,12 +129,11 @@ export default function DashboardPage() {
     }
 
     fetchInitialFiles()
-    loadJobs()
 
     return () => {
       cancelled = true
     }
-  }, [loadJobs])
+  }, [])
 
   function handleLogout() {
     logout()
@@ -298,66 +264,6 @@ export default function DashboardPage() {
       setError(getApiErrorMessage(err))
     } finally {
       setBusyFileId(null)
-    }
-  }
-
-  async function handleSubmitJob(event) {
-    event.preventDefault()
-    setJobError('')
-    setJobNotice('')
-    setSubmittingJob(true)
-
-    try {
-      const payload = {
-        jobType,
-        priority: jobPriority,
-      }
-
-      if (jobType === 'BATCH_SUM') {
-        const values = jobValues
-          .split(/[\s,]+/)
-          .map((item) => item.trim())
-          .filter(Boolean)
-          .map(Number)
-
-        if (values.length === 0 || values.some((value) => !Number.isFinite(value))) {
-          setJobError('Enter a bounded list of numbers, separated by commas.')
-          return
-        }
-
-        payload.values = values
-      } else {
-        if (!jobFileId) {
-          setJobError('Select one of your uploaded files as job input.')
-          return
-        }
-
-        payload.fileId = Number(jobFileId)
-      }
-
-      const { data } = await submitJob(payload)
-      setJobNotice(`Job ${data.id} queued as ${data.status}.`)
-      await loadJobs(false)
-    } catch (err) {
-      setJobError(getApiErrorMessage(err))
-    } finally {
-      setSubmittingJob(false)
-    }
-  }
-
-  async function handleCancelJob(job) {
-    setBusyJobId(job.id)
-    setJobError('')
-    setJobNotice('')
-
-    try {
-      await cancelJob(job.id)
-      setJobNotice(`Job ${job.id} was cancelled.`)
-      await loadJobs(false)
-    } catch (err) {
-      setJobError(getApiErrorMessage(err))
-    } finally {
-      setBusyJobId(null)
     }
   }
 
@@ -728,166 +634,10 @@ export default function DashboardPage() {
             )}
           </section>
 
-          <section className="welcome-card">
-            <div className="file-section-heading">
-              <div>
-                <h2>Job processing</h2>
-                <p>
-                  Submit a predefined task. Jobs are queued by priority and
-                  run in the background.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => loadJobs()}
-                disabled={jobsLoading || submittingJob}
-              >
-                <RefreshCw size={16} />
-                Refresh jobs
-              </button>
-            </div>
-
-            {jobError && (
-              <div className="alert alert-error" role="alert">
-                <Info size={18} />
-                <span>{jobError}</span>
-              </div>
-            )}
-
-            {jobNotice && (
-              <div className="file-notice" role="status">
-                {jobNotice}
-              </div>
-            )}
-
-            <form className="job-form" onSubmit={handleSubmitJob}>
-              <div className="job-form-grid">
-                <div className="field">
-                  <label htmlFor="jobType">Job type</label>
-                  <select
-                    id="jobType"
-                    value={jobType}
-                    onChange={(event) => setJobType(event.target.value)}
-                  >
-                    <option value="TEXT_STATS">Text word and line count</option>
-                    <option value="CSV_STATS">CSV row statistics</option>
-                    <option value="BATCH_SUM">Bounded batch sum</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="jobPriority">Priority</label>
-                  <select
-                    id="jobPriority"
-                    value={jobPriority}
-                    onChange={(event) => setJobPriority(event.target.value)}
-                  >
-                    <option value="HIGH">HIGH</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="LOW">LOW</option>
-                  </select>
-                </div>
-              </div>
-
-              {jobType === 'BATCH_SUM' ? (
-                <div className="field">
-                  <label htmlFor="jobValues">Numbers to sum</label>
-                  <textarea
-                    id="jobValues"
-                    value={jobValues}
-                    onChange={(event) => setJobValues(event.target.value)}
-                    placeholder="1, 2, 3, 4"
-                  />
-                  <p className="field-hint">
-                    Comma-separated numbers. The backend limits list size.
-                  </p>
-                </div>
-              ) : (
-                <div className="field">
-                  <label htmlFor="jobFileId">Input file</label>
-                  <select
-                    id="jobFileId"
-                    value={jobFileId}
-                    onChange={(event) => setJobFileId(event.target.value)}
-                  >
-                    <option value="">Select a file you uploaded</option>
-                    {files.map((file) => (
-                      <option key={file.id} value={file.id}>
-                        {file.originalFilename}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="primary-button"
-                disabled={submittingJob}
-              >
-                <Cpu size={16} />
-                {submittingJob ? 'Submitting…' : 'Submit job'}
-              </button>
-            </form>
-
-            {jobsLoading ? (
-              <p className="file-state">Loading jobs…</p>
-            ) : jobs.length === 0 ? (
-              <p className="file-state">No jobs yet.</p>
-            ) : (
-              <div className="admin-table-wrapper">
-                <table className="admin-table">
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Type</th>
-                      <th>Priority</th>
-                      <th>Status</th>
-                      <th>Submitted</th>
-                      <th>Result</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {jobs.map((job) => (
-                      <tr key={job.id}>
-                        <td>{job.id}</td>
-                        <td>{job.jobType}</td>
-                        <td>{job.priority}</td>
-                        <td>
-                          <span className={jobStatusClass(job.status)}>
-                            {job.status}
-                          </span>
-                        </td>
-                        <td>{formatDate(job.submittedAt)}</td>
-                        <td>
-                          {job.status === 'FAILED' && job.errorMessage}
-                          {job.status === 'COMPLETED' && (
-                            <pre className="job-result">{job.result}</pre>
-                          )}
-                          {job.status !== 'FAILED' && job.status !== 'COMPLETED' && '—'}
-                        </td>
-                        <td>
-                          {job.status === 'QUEUED' && (
-                            <button
-                              type="button"
-                              className="ghost-button"
-                              disabled={busyJobId === job.id}
-                              onClick={() => handleCancelJob(job)}
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
+          <JobProcessingPanel
+            files={files}
+            onFilesChanged={() => loadFiles(false)}
+          />
 
           <section className="notice" role="note">
             <Info size={18} />

@@ -489,7 +489,6 @@ export default function FileEditorPage() {
           <section className="welcome-card file-editor-intro">
             <h2>Edit text files in your private cloud</h2>
             <p>Supported UTF-8 text and programming files. Other formats remain downloadable only.</p>
-            <p>ZIP options are available for non-image files of 50 MiB or more. The original stays unchanged.</p>
           </section>
 
           {(error || notice) && (

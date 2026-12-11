@@ -55,6 +55,11 @@ An administrator manages user registrations, account approvals, storage quotas, 
 - Concurrent execution using Java `ExecutorService`.
 - Track job status and execution results.
 - Handle successful and failed job execution.
+- Existing text/CSV statistics and batch-sum jobs.
+- Student note summaries and rule-based flashcard generation from TXT, MD, DOC, DOCX, and text-based PDFs.
+- Student expense analysis for CSV files, including categorized and monthly totals.
+- Ordered image-to-A4-PDF conversion and private-cloud PDF merging.
+- Generated PDF files saved to the owner's cloud storage under their storage quota.
 
 ### 📊 Dashboard and Administration
 - Separate user and administrator dashboards.

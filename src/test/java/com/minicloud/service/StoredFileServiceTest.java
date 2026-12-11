@@ -120,6 +120,51 @@ class StoredFileServiceTest {
         }
 
         @Test
+        void generatedPdfIsStoredForOwnerAndCountsAgainstQuota() {
+                when(storageQuotaService.lockForUser(2L))
+                                .thenReturn(new Object());
+                when(fileStorageService.storeBytes(
+                                "generated.pdf",
+                                new byte[] {1, 2, 3}))
+                                .thenReturn("579df9d0-7993-44b2-bf69-18a7a31ceed6");
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+                when(userRepository.findById(2L))
+                                .thenReturn(Optional.empty());
+
+                StoredFile saved = storedFileService.saveGeneratedPdf(
+                                2L,
+                                "generated.pdf",
+                                new byte[] {1, 2, 3});
+
+                assertEquals(2L, saved.getUserId());
+                assertEquals("generated.pdf", saved.getOriginalFilename());
+                assertEquals("application/pdf", saved.getContentType());
+                assertEquals(3L, saved.getFileSize());
+                verify(storageQuotaService).enforceQuotaForUpload(2L, 3L);
+        }
+
+        @Test
+        void generatedPdfQuotaFailureDoesNotWriteFile() {
+                when(storageQuotaService.lockForUser(2L))
+                                .thenReturn(new Object());
+                doThrow(new ResponseStatusException(
+                                HttpStatus.CONTENT_TOO_LARGE,
+                                "Quota exceeded."))
+                                .when(storageQuotaService)
+                                .enforceQuotaForUpload(2L, 3L);
+
+                assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.saveGeneratedPdf(
+                                                2L,
+                                                "generated.pdf",
+                                                new byte[] {1, 2, 3}));
+
+                verify(fileStorageService, never()).storeBytes(anyString(), any());
+        }
+
+        @Test
         void saveUpdatesOnlyOwnedUtf8TextAndReturnsNewVersion() throws Exception {
                 byte[] original = "before".getBytes(StandardCharsets.UTF_8);
                 byte[] updated = "after".getBytes(StandardCharsets.UTF_8);

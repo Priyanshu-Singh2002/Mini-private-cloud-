@@ -177,6 +177,23 @@ public class FileStorageService {
     }
 
     public byte[] readFileBytes(String storedFilename, long maxBytes) {
+        return readBoundedBytes(
+                storedFilename,
+                maxBytes,
+                "Text files up to 5 MiB can be opened in the editor.");
+    }
+
+    public byte[] readBoundedBytes(String storedFilename, long maxBytes) {
+        return readBoundedBytes(
+                storedFilename,
+                maxBytes,
+                "The stored file exceeds the processing size limit.");
+    }
+
+    private byte[] readBoundedBytes(
+            String storedFilename,
+            long maxBytes,
+            String tooLargeMessage) {
         Path filePath = loadFile(storedFilename);
 
         try {
@@ -184,7 +201,7 @@ public class FileStorageService {
             if (size > maxBytes) {
                 throw new ResponseStatusException(
                         HttpStatus.CONTENT_TOO_LARGE,
-                        "Text files up to 5 MiB can be opened in the editor.");
+                        tooLargeMessage);
             }
 
             return Files.readAllBytes(filePath);

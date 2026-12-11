@@ -13,8 +13,11 @@ import com.minicloud.repository.ComputeJobRepository;
 import com.minicloud.repository.StoredFileRepository;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -27,26 +30,49 @@ public class JobExecutor {
     private final AppUserRepository userRepository;
     private final StoredFileRepository storedFileRepository;
     private final FileStorageService fileStorageService;
+    private final StoredFileService storedFileService;
+    private final StudentDocumentProcessor studentDocumentProcessor;
+    private final StudentExpenseAnalyzer studentExpenseAnalyzer;
+    private final PdfJobProcessor pdfJobProcessor;
     private final ObjectMapper objectMapper;
     private final AuditLogService auditLogService;
     private final long maxInputBytes;
+    private final long maxDocumentInputBytes;
+    private final long maxCombinedPdfInputBytes;
+    private final int maxFilesPerJob;
 
     public JobExecutor(
             ComputeJobRepository jobRepository,
             AppUserRepository userRepository,
             StoredFileRepository storedFileRepository,
             FileStorageService fileStorageService,
+            StoredFileService storedFileService,
+            StudentDocumentProcessor studentDocumentProcessor,
+            StudentExpenseAnalyzer studentExpenseAnalyzer,
+            PdfJobProcessor pdfJobProcessor,
             ObjectMapper objectMapper,
             AuditLogService auditLogService,
-            @Value("${app.jobs.max-input-bytes:1048576}") long maxInputBytes) {
+            @Value("${app.jobs.max-input-bytes:1048576}") long maxInputBytes,
+            @Value("${app.jobs.max-document-input-bytes:10485760}")
+                    long maxDocumentInputBytes,
+            @Value("${app.jobs.max-combined-pdf-input-bytes:52428800}")
+                    long maxCombinedPdfInputBytes,
+            @Value("${app.jobs.max-files-per-job:20}") int maxFilesPerJob) {
 
         this.jobRepository = jobRepository;
         this.userRepository = userRepository;
         this.storedFileRepository = storedFileRepository;
         this.fileStorageService = fileStorageService;
+        this.storedFileService = storedFileService;
+        this.studentDocumentProcessor = studentDocumentProcessor;
+        this.studentExpenseAnalyzer = studentExpenseAnalyzer;
+        this.pdfJobProcessor = pdfJobProcessor;
         this.objectMapper = objectMapper;
         this.auditLogService = auditLogService;
         this.maxInputBytes = maxInputBytes;
+        this.maxDocumentInputBytes = maxDocumentInputBytes;
+        this.maxCombinedPdfInputBytes = maxCombinedPdfInputBytes;
+        this.maxFilesPerJob = maxFilesPerJob;
     }
 
     @Transactional
@@ -125,7 +151,169 @@ public class JobExecutor {
             return objectMapper.writeValueAsString(batchSum(parameters));
         }
 
+        if (job.getJobType() == JobType.NOTES_SUMMARIZER) {
+            StoredFile input = ownedFile(
+                    job,
+                    parameters.path("fileId").asLong(),
+                    Set.of("txt", "md", "pdf", "doc", "docx"));
+            byte[] content = readOwnedFileBytes(
+                    input,
+                    maxDocumentInputBytes);
+            return objectMapper.writeValueAsString(
+                    studentDocumentProcessor.summarize(
+                            content,
+                            input.getOriginalFilename()));
+        }
+
+        if (job.getJobType() == JobType.FLASHCARD_GENERATOR) {
+            StoredFile input = ownedFile(
+                    job,
+                    parameters.path("fileId").asLong(),
+                    Set.of("txt", "md", "pdf", "doc", "docx"));
+            byte[] content = readOwnedFileBytes(
+                    input,
+                    maxDocumentInputBytes);
+            return objectMapper.writeValueAsString(
+                    studentDocumentProcessor.generateFlashcards(
+                            content,
+                            input.getOriginalFilename()));
+        }
+
+        if (job.getJobType() == JobType.STUDENT_EXPENSE_ANALYZER) {
+            StoredFile input = ownedFile(
+                    job,
+                    parameters.path("fileId").asLong(),
+                    Set.of("csv"));
+            byte[] content = readOwnedFileBytes(
+                    input,
+                    maxDocumentInputBytes);
+            return objectMapper.writeValueAsString(
+                    studentExpenseAnalyzer.analyze(content));
+        }
+
+        if (job.getJobType() == JobType.IMAGE_TO_PDF) {
+            List<StoredFile> inputFiles = ownedFiles(
+                    job,
+                    parameters.path("fileIds"),
+                    Set.of("jpg", "jpeg", "png"));
+            List<byte[]> images = readOwnedFiles(inputFiles);
+            PdfJobProcessor.PdfOutput output = pdfJobProcessor.imagesToPdf(
+                    images,
+                    parameters.path("orientation").asText());
+            return savePdfResult(job, output, "images-to-pdf");
+        }
+
+        if (job.getJobType() == JobType.DOCUMENT_MERGER) {
+            List<StoredFile> inputFiles = ownedFiles(
+                    job,
+                    parameters.path("fileIds"),
+                    Set.of("pdf"));
+            PdfJobProcessor.PdfOutput output =
+                    pdfJobProcessor.mergePdfs(readOwnedFiles(inputFiles));
+            return savePdfResult(job, output, "merged-document");
+        }
+
         throw new IllegalArgumentException("Unsupported job type.");
+    }
+
+    private String savePdfResult(
+            ComputeJob job,
+            PdfJobProcessor.PdfOutput output,
+            String filenamePrefix) throws Exception {
+        StoredFile savedFile = storedFileService.saveGeneratedPdf(
+                job.getOwnerUserId(),
+                filenamePrefix + "-" + job.getId() + ".pdf",
+                output.content());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("outputFileId", savedFile.getId());
+        result.put("outputFilename", savedFile.getOriginalFilename());
+        result.put("pageCount", output.pageCount());
+        return objectMapper.writeValueAsString(result);
+    }
+
+    private List<StoredFile> ownedFiles(
+            ComputeJob job,
+            JsonNode fileIds,
+            Set<String> allowedExtensions) {
+        if (!fileIds.isArray()
+                || fileIds.isEmpty()
+                || fileIds.size() > maxFilesPerJob) {
+            throw new IllegalArgumentException(
+                    "The job input file selection is invalid.");
+        }
+
+        List<StoredFile> files = new ArrayList<>();
+        long totalBytes = 0L;
+        for (JsonNode node : fileIds) {
+            if (!node.canConvertToLong() || node.asLong() <= 0) {
+                throw new IllegalArgumentException(
+                        "The job input file selection is invalid.");
+            }
+            StoredFile file = ownedFile(
+                    job,
+                    node.asLong(),
+                    allowedExtensions);
+            long fileSize = file.getFileSize() == null
+                    ? 0L
+                    : file.getFileSize();
+            if (fileSize > maxCombinedPdfInputBytes - totalBytes) {
+                throw new IllegalArgumentException(
+                        "The selected files exceed the combined job input size limit.");
+            }
+            totalBytes += fileSize;
+            files.add(file);
+        }
+        return files;
+    }
+
+    private List<byte[]> readOwnedFiles(List<StoredFile> files) {
+        List<byte[]> contents = new ArrayList<>();
+        long totalBytes = 0L;
+        for (StoredFile file : files) {
+            byte[] content = readOwnedFileBytes(
+                    file,
+                    maxCombinedPdfInputBytes);
+            if (content.length > maxCombinedPdfInputBytes - totalBytes) {
+                throw new IllegalArgumentException(
+                        "The selected files exceed the combined job input size limit.");
+            }
+            totalBytes += content.length;
+            contents.add(content);
+        }
+        return contents;
+    }
+
+    private StoredFile ownedFile(
+            ComputeJob job,
+            long fileId,
+            Set<String> allowedExtensions) {
+        if (fileId <= 0) {
+            throw new IllegalArgumentException("fileId is required.");
+        }
+        StoredFile file = storedFileRepository
+                .findByIdAndUserId(fileId, job.getOwnerUserId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "The job input file was not found."));
+        String filename = file.getOriginalFilename();
+        int separator = filename == null ? -1 : filename.lastIndexOf('.');
+        String extension = separator < 0
+                ? ""
+                : filename.substring(separator + 1)
+                        .toLowerCase(java.util.Locale.ROOT);
+        if (!allowedExtensions.contains(extension)) {
+            throw new IllegalArgumentException(
+                    "The job input file format is not supported.");
+        }
+        return file;
+    }
+
+    private byte[] readOwnedFileBytes(
+            StoredFile storedFile,
+            long maxBytes) {
+        return fileStorageService.readBoundedBytes(
+                storedFile.getStoredFilename(),
+                maxBytes);
     }
 
     private String readOwnedFileText(

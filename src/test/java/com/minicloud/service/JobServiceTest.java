@@ -6,6 +6,7 @@ import com.minicloud.dto.JobResponse;
 import com.minicloud.dto.SubmitJobRequest;
 import com.minicloud.entity.AppUser;
 import com.minicloud.entity.ComputeJob;
+import com.minicloud.entity.StoredFile;
 import com.minicloud.job.JobPriority;
 import com.minicloud.job.JobStatus;
 import com.minicloud.job.JobType;
@@ -59,7 +60,10 @@ class JobServiceTest {
                 2,
                 2,
                 1024,
-                5);
+                5,
+                10 * 1024,
+                50 * 1024,
+                4);
 
         owner = new AppUser();
         ReflectionTestUtils.setField(owner, "id", 4L);
@@ -276,6 +280,179 @@ class JobServiceTest {
         verifyNoInteractions(auditLogService);
     }
 
+    @Test
+    void submitNotesSummarizerForOwnedSupportedFile() {
+        StoredFile input = storedFile(15L, "notes.doc", 200L);
+        when(storedFileRepository.findByIdAndUserId(15L, 4L))
+                .thenReturn(Optional.of(input));
+        when(jobRepository.countByStatus(JobStatus.QUEUED)).thenReturn(0L);
+        when(jobRepository.countByOwnerUserIdAndStatusIn(eq(4L), any()))
+                .thenReturn(0L);
+        when(jobRepository.save(any(ComputeJob.class)))
+                .thenAnswer(invocation -> {
+                    ComputeJob job = invocation.getArgument(0);
+                    job.setId(21L);
+                    return job;
+                });
+        when(userRepository.findById(4L)).thenReturn(Optional.of(owner));
+
+        JobResponse response = jobService.submit(
+                4L,
+                new SubmitJobRequest(
+                        "NOTES_SUMMARIZER",
+                        "LOW",
+                        15L,
+                        null));
+
+        assertEquals(JobType.NOTES_SUMMARIZER, response.jobType());
+        assertEquals("{\"fileId\":15,\"originalFilename\":\"notes.doc\"}",
+                response.parameters());
+    }
+
+    @Test
+    void rejectsUnsupportedFormatForExpenseAnalysis() {
+        when(storedFileRepository.findByIdAndUserId(16L, 4L))
+                .thenReturn(Optional.of(storedFile(16L, "expenses.txt", 100L)));
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> jobService.submit(
+                        4L,
+                        new SubmitJobRequest(
+                                "STUDENT_EXPENSE_ANALYZER",
+                                "MEDIUM",
+                                16L,
+                                null)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verify(jobRepository, never()).save(any());
+    }
+
+    @Test
+    void acceptsFlashcardAndExpenseInputsWithTheirRequiredFormats() {
+        when(storedFileRepository.findByIdAndUserId(17L, 4L))
+                .thenReturn(Optional.of(storedFile(17L, "cards.docx", 100L)));
+        when(storedFileRepository.findByIdAndUserId(18L, 4L))
+                .thenReturn(Optional.of(storedFile(18L, "expenses.csv", 200L)));
+        when(jobRepository.countByStatus(JobStatus.QUEUED)).thenReturn(0L);
+        when(jobRepository.countByOwnerUserIdAndStatusIn(eq(4L), any()))
+                .thenReturn(0L);
+        when(jobRepository.save(any(ComputeJob.class)))
+                .thenAnswer(invocation -> {
+                    ComputeJob job = invocation.getArgument(0);
+                    job.setId(23L);
+                    return job;
+                });
+        when(userRepository.findById(4L)).thenReturn(Optional.of(owner));
+
+        JobResponse flashcards = jobService.submit(
+                4L,
+                new SubmitJobRequest(
+                        "FLASHCARD_GENERATOR",
+                        "MEDIUM",
+                        17L,
+                        null));
+        JobResponse expenses = jobService.submit(
+                4L,
+                new SubmitJobRequest(
+                        "STUDENT_EXPENSE_ANALYZER",
+                        "MEDIUM",
+                        18L,
+                        null));
+
+        assertEquals(JobType.FLASHCARD_GENERATOR, flashcards.jobType());
+        assertEquals(JobType.STUDENT_EXPENSE_ANALYZER, expenses.jobType());
+    }
+
+    @Test
+    void orderedPdfInputsAreValidatedAndStoredInOrder() {
+        when(storedFileRepository.findByIdAndUserId(30L, 4L))
+                .thenReturn(Optional.of(storedFile(30L, "second.pdf", 200L)));
+        when(storedFileRepository.findByIdAndUserId(20L, 4L))
+                .thenReturn(Optional.of(storedFile(20L, "first.pdf", 100L)));
+        when(jobRepository.countByStatus(JobStatus.QUEUED)).thenReturn(0L);
+        when(jobRepository.countByOwnerUserIdAndStatusIn(eq(4L), any()))
+                .thenReturn(0L);
+        when(jobRepository.save(any(ComputeJob.class)))
+                .thenAnswer(invocation -> {
+                    ComputeJob job = invocation.getArgument(0);
+                    job.setId(22L);
+                    return job;
+                });
+        when(userRepository.findById(4L)).thenReturn(Optional.of(owner));
+
+        JobResponse response = jobService.submit(
+                4L,
+                new SubmitJobRequest(
+                        "DOCUMENT_MERGER",
+                        "HIGH",
+                        null,
+                        null,
+                        List.of(30L, 20L),
+                        null,
+                        null));
+
+        assertEquals(JobType.DOCUMENT_MERGER, response.jobType());
+        assertEquals("{\"fileIds\":[30,20]}", response.parameters());
+    }
+
+    @Test
+    void imagePdfSubmissionValidatesAndStoresOrientation() {
+        when(storedFileRepository.findByIdAndUserId(61L, 4L))
+                .thenReturn(Optional.of(storedFile(61L, "one.jpg", 100L)));
+        when(storedFileRepository.findByIdAndUserId(62L, 4L))
+                .thenReturn(Optional.of(storedFile(62L, "two.png", 200L)));
+        when(jobRepository.countByStatus(JobStatus.QUEUED)).thenReturn(0L);
+        when(jobRepository.countByOwnerUserIdAndStatusIn(eq(4L), any()))
+                .thenReturn(0L);
+        when(jobRepository.save(any(ComputeJob.class)))
+                .thenAnswer(invocation -> {
+                    ComputeJob job = invocation.getArgument(0);
+                    job.setId(24L);
+                    return job;
+                });
+        when(userRepository.findById(4L)).thenReturn(Optional.of(owner));
+
+        JobResponse response = jobService.submit(
+                4L,
+                new SubmitJobRequest(
+                        "IMAGE_TO_PDF",
+                        "MEDIUM",
+                        null,
+                        null,
+                        List.of(61L, 62L),
+                        "A4",
+                        "landscape"));
+
+        assertEquals(JobType.IMAGE_TO_PDF, response.jobType());
+        assertEquals(
+                "{\"fileIds\":[61,62],\"pageSize\":\"A4\","
+                        + "\"orientation\":\"LANDSCAPE\"}",
+                response.parameters());
+    }
+
+    @Test
+    void rejectsPdfInputOwnedByAnotherUser() {
+        when(storedFileRepository.findByIdAndUserId(30L, 4L))
+                .thenReturn(Optional.empty());
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> jobService.submit(
+                        4L,
+                        new SubmitJobRequest(
+                                "DOCUMENT_MERGER",
+                                "HIGH",
+                                null,
+                                null,
+                                List.of(30L, 20L),
+                                null,
+                                null)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verify(jobRepository, never()).save(any());
+    }
+
     private static ComputeJob queued(
             Long id,
             JobPriority priority,
@@ -292,5 +469,18 @@ class JobServiceTest {
         job.setParameters("{\"values\":[1]}");
 
         return job;
+    }
+
+    private static StoredFile storedFile(
+            Long id,
+            String filename,
+            long size) {
+        StoredFile file = new StoredFile();
+        ReflectionTestUtils.setField(file, "id", id);
+        file.setUserId(4L);
+        file.setOriginalFilename(filename);
+        file.setStoredFilename("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        file.setFileSize(size);
+        return file;
     }
 }
