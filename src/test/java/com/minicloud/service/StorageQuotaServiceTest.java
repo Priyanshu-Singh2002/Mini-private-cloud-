@@ -34,6 +34,9 @@ class StorageQuotaServiceTest {
     private AuditLogService auditLogService;
 
     @Mock
+    private EmailService emailService;
+
+    @Mock
     private StoredFileRepository storedFileRepository;
 
     @InjectMocks
@@ -122,6 +125,31 @@ class StorageQuotaServiceTest {
                 "Storage quota for user alice changed from "
                         + StorageQuotaPolicy.DEFAULT_QUOTA_BYTES
                         + " bytes to " + newQuota + " bytes.");
+        verify(emailService).sendEmail(
+                eq("alice@example.com"),
+                contains("quota increased"),
+                contains("200.00 MB"));
+    }
+
+    @Test
+    void adminQuotaDecreaseDoesNotSendNotification() {
+        AppUser admin = new AppUser();
+        ReflectionTestUtils.setField(admin, "id", 1L);
+        admin.setUsername("admin");
+
+        when(userRepository.findById(7L)).thenReturn(Optional.of(user));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(admin));
+        when(storedFileRepository.calculateStorageBytesByUserId(7L))
+                .thenReturn(0L);
+        when(storedFileRepository.countByUserId(7L)).thenReturn(0L);
+
+        storageQuotaService.updateQuota(
+                7L,
+                new UpdateStorageQuotaRequest(
+                        StorageQuotaPolicy.DEFAULT_QUOTA_BYTES / 2),
+                1L);
+
+        verifyNoInteractions(emailService);
     }
 
     @Test

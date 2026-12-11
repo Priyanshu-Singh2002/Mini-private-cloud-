@@ -498,7 +498,8 @@ class StoredFileServiceTest {
                 StorageQuotaService quotaService = new StorageQuotaService(
                                 userRepository,
                                 storedFileRepository,
-                                auditLogService);
+                                auditLogService,
+                                mock(EmailService.class));
 
                 assertDoesNotThrow(
                                 () -> quotaService.enforceQuotaForReplacement(

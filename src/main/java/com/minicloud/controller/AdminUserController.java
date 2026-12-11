@@ -2,6 +2,7 @@
 package com.minicloud.controller;
 
 import com.minicloud.dto.AdminUserResponse;
+import com.minicloud.dto.RejectRegistrationRequest;
 import com.minicloud.dto.RegistrationRequestAdminResponse;
 import com.minicloud.dto.UpdateStorageQuotaRequest;
 import com.minicloud.dto.UserStorageStats;
@@ -56,12 +57,13 @@ public class AdminUserController {
     @PatchMapping("/{userId}/reject")
     public ResponseEntity<RegistrationRequestAdminResponse> rejectRegistration(
             @PathVariable Long userId,
+            @RequestBody RejectRegistrationRequest request,
             @AuthenticationPrincipal Jwt jwt) {
 
         Long adminId = getUserId(jwt);
 
         return ResponseEntity.ok(
-                adminUserService.rejectRegistration(userId, adminId));
+                adminUserService.rejectRegistration(userId, adminId, request));
     }
 
     @PatchMapping("/{userId}/suspend")

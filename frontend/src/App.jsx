@@ -11,6 +11,7 @@ import AdminAuditHistoryPage from './pages/AdminAuditHistoryPage'
 import DashboardPage from './pages/DashboardPage'
 import FileEditorPage from './pages/FileEditorPage'
 import OcrPage from './pages/OcrPage'
+import ProfilePage from './pages/ProfilePage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import { useAuth } from './hooks/useAuth'
@@ -44,6 +45,7 @@ export default function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/dashboard/file-editor" element={<FileEditorPage />} />
         <Route path="/dashboard/image-to-text" element={<OcrPage />} />
+        <Route path="/dashboard/profile" element={<ProfilePage />} />
       </Route>
 
       <Route element={<AdminRoute />}>

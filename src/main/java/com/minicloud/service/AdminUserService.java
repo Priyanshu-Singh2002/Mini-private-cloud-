@@ -2,6 +2,7 @@
 package com.minicloud.service;
 
 import com.minicloud.dto.AdminUserResponse;
+import com.minicloud.dto.RejectRegistrationRequest;
 import com.minicloud.dto.RegistrationRequestAdminResponse;
 import com.minicloud.entity.AppUser;
 import com.minicloud.repository.AppUserRepository;
@@ -124,7 +125,9 @@ public class AdminUserService {
     // Reject a pending registration request.
     @Transactional
     public RegistrationRequestAdminResponse rejectRegistration(
-            Long userId, Long adminId) {
+            Long userId,
+            Long adminId,
+            RejectRegistrationRequest request) {
 
         AppUser user = getUserForUpdate(userId);
         AppUser admin = getUser(adminId);
@@ -132,6 +135,9 @@ public class AdminUserService {
         validatePendingRequest(user);
 
         user.setStatus("REJECTED");
+
+        String rejectionReason = normalizeRejectionReason(
+                request == null ? null : request.reason());
 
         auditLogService.record(
                 admin.getId(),
@@ -143,6 +149,28 @@ public class AdminUserService {
                 user.getUniqueUserId(),
                 "Administrator rejected registration for user "
                         + user.getUsername() + ".");
+
+        String recipientEmail = user.getEmail();
+        String recipientName = user.getFullName();
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+
+                    @Override
+                    public void afterCommit() {
+                        try {
+                            sendRejectionEmail(
+                                    recipientEmail,
+                                    recipientName,
+                                    rejectionReason);
+                        } catch (Exception exception) {
+                            logger.error(
+                                    "Registration rejected, but rejection "
+                                            + "email could not be sent to {}",
+                                    recipientEmail,
+                                    exception);
+                        }
+                    }
+                });
 
         return toRegistrationRequestResponse(user);
     }
@@ -269,6 +297,49 @@ public class AdminUserService {
                 """.formatted(displayName, uniqueUserId);
 
         emailService.sendEmail(recipientEmail, subject, body);
+    }
+
+    private void sendRejectionEmail(
+            String recipientEmail,
+            String recipientName,
+            String reason) {
+        String displayName = recipientName == null || recipientName.isBlank()
+                ? "User"
+                : recipientName;
+        String subject = "Update on your Mini Private Cloud registration";
+        String body = """
+                Hello %s,
+
+                Your registration request for Mini Private Cloud has been
+                reviewed and was not approved at this time.
+
+                Reason provided by the administrator:
+                %s
+
+                If you believe this decision was made in error, please contact
+                the Mini Private Cloud administration team.
+
+                Regards,
+                Mini Private Cloud Administration Team
+                """.formatted(displayName, reason);
+
+        emailService.sendEmail(recipientEmail, subject, body);
+    }
+
+    private static String normalizeRejectionReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "A rejection reason is required.");
+        }
+
+        String normalized = reason.trim();
+        if (normalized.length() > 1000) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Rejection reason must be 1000 characters or fewer.");
+        }
+        return normalized;
     }
 
     private void validatePendingRequest(AppUser user) {

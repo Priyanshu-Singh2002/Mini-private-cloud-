@@ -10,27 +10,37 @@ import com.minicloud.storage.StorageQuotaPolicy;
 
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class StorageQuotaService {
 
+    private static final Logger logger =
+            LoggerFactory.getLogger(StorageQuotaService.class);
+
     private final AppUserRepository userRepository;
     private final StoredFileRepository storedFileRepository;
     private final AuditLogService auditLogService;
+    private final EmailService emailService;
     private final ConcurrentHashMap<Long, Object> uploadLocks = new ConcurrentHashMap<>();
 
     public StorageQuotaService(
             AppUserRepository userRepository,
             StoredFileRepository storedFileRepository,
-            AuditLogService auditLogService) {
+            AuditLogService auditLogService,
+            EmailService emailService) {
 
         this.userRepository = userRepository;
         this.storedFileRepository = storedFileRepository;
         this.auditLogService = auditLogService;
+        this.emailService = emailService;
     }
 
     public Object lockForUser(Long userId) {
@@ -156,7 +166,82 @@ public class StorageQuotaService {
                         + " changed from " + oldQuota
                         + " bytes to " + quotaBytes + " bytes.");
 
+        if (quotaBytes > oldQuota) {
+            String recipientEmail = user.getEmail();
+            String recipientName = user.getFullName();
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
+
+                            @Override
+                            public void afterCommit() {
+                                sendQuotaIncreaseEmail(
+                                        recipientEmail,
+                                        recipientName,
+                                        oldQuota,
+                                        quotaBytes);
+                            }
+                        });
+            } else {
+                sendQuotaIncreaseEmail(
+                        recipientEmail,
+                        recipientName,
+                        oldQuota,
+                        quotaBytes);
+            }
+        }
+
         return toUserStorageStats(user);
+    }
+
+    private void sendQuotaIncreaseEmail(
+            String recipientEmail,
+            String recipientName,
+            long oldQuota,
+            long newQuota) {
+        String displayName = recipientName == null || recipientName.isBlank()
+                ? "User"
+                : recipientName;
+        String subject = "Your Mini Private Cloud storage quota increased";
+        String body = """
+                Hello %s,
+
+                Your Mini Private Cloud storage quota has been increased.
+
+                Previous quota: %s
+                New quota: %s
+
+                You can view your current storage usage in your workspace.
+
+                Regards,
+                Mini Private Cloud Administration Team
+                """.formatted(
+                displayName,
+                formatQuota(oldQuota),
+                formatQuota(newQuota));
+
+        try {
+            emailService.sendEmail(recipientEmail, subject, body);
+        } catch (Exception exception) {
+            logger.error(
+                    "Quota was increased, but notification email "
+                            + "could not be sent to {}",
+                    recipientEmail,
+                    exception);
+        }
+    }
+
+    private static String formatQuota(long bytes) {
+        String[] units = {"B", "KB", "MB", "GB", "TB"};
+        double value = bytes;
+        int unitIndex = 0;
+
+        while (value >= 1024 && unitIndex < units.length - 1) {
+            value /= 1024;
+            unitIndex++;
+        }
+
+        return "%.2f %s".formatted(value, units[unitIndex]);
     }
 
     public UserStorageStats toUserStorageStats(AppUser user) {

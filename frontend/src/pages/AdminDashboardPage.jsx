@@ -199,13 +199,21 @@ export default function AdminDashboardPage() {
   async function handleRegistrationAction(request, action) {
     const isApproving = action === 'approve'
 
-    const confirmed = window.confirm(
-      isApproving
-        ? `Approve registration for ${request.username}?`
-        : `Reject registration for ${request.username}?`,
-    )
-
-    if (!confirmed) return
+    let rejectionReason
+    if (isApproving) {
+      if (!window.confirm(`Approve registration for ${request.username}?`)) {
+        return
+      }
+    } else {
+      rejectionReason = window.prompt(
+        `Enter a reason for rejecting ${request.username}.`,
+      )
+      if (rejectionReason === null) return
+      if (!rejectionReason.trim()) {
+        setPendingError('A rejection reason is required.')
+        return
+      }
+    }
 
     setPendingBusyId(request.id)
     setPendingError('')
@@ -214,6 +222,7 @@ export default function AdminDashboardPage() {
     try {
       const { data } = await client.patch(
         `/admin/users/${request.id}/${action}`,
+        isApproving ? undefined : { reason: rejectionReason },
       )
 
       setPendingRequests((current) =>

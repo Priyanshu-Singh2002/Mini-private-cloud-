@@ -16,6 +16,7 @@ import {
   Shield,
   Trash2,
   Upload,
+  UserRound,
   X,
 } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router-dom'
@@ -332,6 +333,13 @@ export default function DashboardPage() {
           >
             <ScanText size={18} />
             Image to Text
+          </NavLink>
+          <NavLink
+            to="/dashboard/profile"
+            className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+          >
+            <UserRound size={18} />
+            My profile
           </NavLink>
         </nav>
 
