@@ -1,11 +1,13 @@
 package com.minicloud.service;
 
 import com.minicloud.entity.StoredFile;
+import com.minicloud.entity.AppUser;
 import com.minicloud.repository.StoredFileRepository;
 import com.minicloud.repository.AppUserRepository;
 import com.minicloud.service.AuditLogService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import org.mockito.Mock;
@@ -14,7 +16,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.nio.file.Files;
 import java.util.Optional;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -22,9 +31,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipEntry;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -104,6 +117,471 @@ class StoredFileServiceTest {
                                 () -> storedFileService.getDownloadPath(3L, 1L));
 
                 verify(fileStorageService, never()).loadFile(anyString());
+        }
+
+        @Test
+        void saveUpdatesOnlyOwnedUtf8TextAndReturnsNewVersion() throws Exception {
+                byte[] original = "before".getBytes(StandardCharsets.UTF_8);
+                byte[] updated = "after".getBytes(StandardCharsets.UTF_8);
+                file.setFileSize((long) original.length);
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+                when(fileStorageService.readFileBytes(
+                                file.getStoredFilename(),
+                                StoredFileService.MAX_EDITOR_FILE_BYTES))
+                                .thenReturn(original);
+                when(fileStorageService.replaceFile(
+                                file.getStoredFilename(),
+                                updated))
+                                .thenReturn(new FileStorageService.Replacement(
+                                                Path.of("stored"), Path.of("backup")));
+
+                String updatedEtag = storedFileService.updateTextFileContent(
+                                2L, 1L, "\"" + etag(original) + "\"", updated);
+
+                assertEquals(etag(updated), updatedEtag);
+                assertEquals((long) updated.length, file.getFileSize());
+                assertEquals("text/plain;charset=UTF-8", file.getContentType());
+                verify(storageQuotaService).lockUserForFileMutation(2L);
+                verify(storageQuotaService).enforceQuotaForReplacement(
+                                2L, original.length, updated.length);
+                verify(storedFileRepository).save(file);
+                verify(fileStorageService).commitReplacement(any());
+        }
+
+        @Test
+        void readingReturnsVersionForSupportedTextOnly() throws Exception {
+                byte[] content = "private text".getBytes(StandardCharsets.UTF_8);
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+                when(fileStorageService.readFileBytes(
+                                file.getStoredFilename(),
+                                StoredFileService.MAX_EDITOR_FILE_BYTES))
+                                .thenReturn(content);
+
+                StoredFileService.FileContent result =
+                                storedFileService.readUserFileContent(2L, 1L);
+
+                assertArrayEquals(content, result.bytes());
+                assertEquals(etag(content), result.etag());
+                verify(fileStorageService).readFileBytes(
+                                file.getStoredFilename(),
+                                StoredFileService.MAX_EDITOR_FILE_BYTES);
+        }
+
+        @Test
+        void readingRejectsNonTextExtensions() {
+                file.setOriginalFilename("manual.pdf");
+                file.setContentType("application/pdf");
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.readUserFileContent(2L, 1L));
+
+                assertEquals(
+                                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                                exception.getStatusCode());
+                verify(fileStorageService, never()).readFileBytes(anyString(), anyLong());
+        }
+
+        @Test
+        void saveRejectsFilesWithNonTextMimeTypes() {
+                file.setContentType("application/pdf");
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.updateTextFileContent(
+                                                2L,
+                                                1L,
+                                                "\"" + "0".repeat(64) + "\"",
+                                                "replacement".getBytes(StandardCharsets.UTF_8)));
+
+                assertEquals(
+                                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                                exception.getStatusCode());
+                verify(fileStorageService, never()).replaceFile(anyString(), any());
+        }
+
+        @Test
+        void saveAsCreatesNewOwnedTextFileThroughQuotaAndStorage() {
+                byte[] content = "new file".getBytes(StandardCharsets.UTF_8);
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(fileStorageService.storeBytes("copy.txt", content))
+                                .thenReturn("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                StoredFile saved = storedFileService.saveTextFile(
+                                2L,
+                                "copy.txt",
+                                content);
+
+                assertEquals(2L, saved.getUserId());
+                assertEquals("copy.txt", saved.getOriginalFilename());
+                assertEquals((long) content.length, saved.getFileSize());
+                verify(storageQuotaService).enforceQuotaForUpload(2L, content.length);
+                verify(fileStorageService).storeBytes("copy.txt", content);
+        }
+
+        @Test
+        void compressedCopyUsesQuotaAndKeepsOriginalFile() {
+                file.setFileSize(StoredFileService.MIN_ZIP_COMPRESS_BYTES);
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+                when(fileStorageService.createCompressedCopy(
+                                file.getStoredFilename(),
+                                file.getOriginalFilename(),
+                                9))
+                                .thenReturn(new FileStorageService.CompressedFile(
+                                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                                                1000L,
+                                                200L));
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                StoredFile compressed = storedFileService.createCompressedCopy(2L, 1L, 9);
+
+                assertEquals("test.txt.zip", compressed.getOriginalFilename());
+                assertEquals("application/zip", compressed.getContentType());
+                assertEquals(200L, compressed.getFileSize());
+                assertTrue(compressed.isCompressed());
+                assertFalse(file.isCompressed());
+                assertNotEquals(file.getStoredFilename(), compressed.getStoredFilename());
+                verify(storageQuotaService).enforceQuotaForUpload(2L, 200L);
+                verify(fileStorageService).createCompressedCopy(
+                                file.getStoredFilename(),
+                                file.getOriginalFilename(),
+                                9);
+        }
+
+        @Test
+        void compressedCopyRejectsImages() {
+                file.setOriginalFilename("photo.png");
+                file.setContentType("image/png");
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.createCompressedCopy(2L, 1L, 6));
+
+                assertEquals(
+                                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                                exception.getStatusCode());
+                verify(fileStorageService, never()).createCompressedCopy(
+                                anyString(),
+                                anyString(),
+                                anyInt());
+        }
+
+        @Test
+        void compressedCopyIsNotCreatedWhenSizeDoesNotDecrease() {
+                file.setFileSize(StoredFileService.MIN_ZIP_COMPRESS_BYTES);
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+                when(fileStorageService.createCompressedCopy(
+                                file.getStoredFilename(),
+                                file.getOriginalFilename(),
+                                6))
+                                .thenReturn(new FileStorageService.CompressedFile(
+                                                null,
+                                                1000L,
+                                                1100L));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.createCompressedCopy(2L, 1L, 6));
+
+                assertEquals(
+                                HttpStatus.UNPROCESSABLE_ENTITY,
+                                exception.getStatusCode());
+                verify(storageQuotaService, never())
+                                .enforceQuotaForUpload(anyLong(), anyLong());
+                verify(storedFileRepository, never()).save(any(StoredFile.class));
+        }
+
+        @Test
+        void compressedCopyOptionsAreHiddenForFilesBelowThreshold() {
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.createCompressedCopy(2L, 1L, 6));
+
+                assertEquals(
+                                HttpStatus.UNPROCESSABLE_ENTITY,
+                                exception.getStatusCode());
+                verify(fileStorageService, never()).createCompressedCopy(
+                                anyString(),
+                                anyString(),
+                                anyInt());
+        }
+
+        @Test
+        void folderUploadCreatesOneQuotaCountedZipFile() {
+                MockMultipartFile html = new MockMultipartFile(
+                                "files",
+                                "index.html",
+                                "text/html",
+                                "site content".getBytes(StandardCharsets.UTF_8));
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(fileStorageService.createFolderArchive(
+                                anyList(),
+                                eq(1)))
+                                .thenReturn(new FileStorageService.CompressedFile(
+                                                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                                                500L,
+                                                250L));
+                when(storedFileRepository.save(any(StoredFile.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                StoredFile archive = storedFileService.uploadFolderAsZip(
+                                2L,
+                                "site",
+                                java.util.List.of(html),
+                                java.util.List.of("site/index.html"),
+                                1);
+
+                assertEquals("site.zip", archive.getOriginalFilename());
+                assertEquals("application/zip", archive.getContentType());
+                assertEquals(250L, archive.getFileSize());
+                assertTrue(archive.isCompressed());
+                verify(storageQuotaService).enforceQuotaForUpload(2L, 250L);
+        }
+
+        @Test
+        void folderUploadRejectsPathsOutsideSelectedFolder() {
+                MockMultipartFile html = new MockMultipartFile(
+                                "files",
+                                "index.html",
+                                "text/html",
+                                "site".getBytes(StandardCharsets.UTF_8));
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.uploadFolderAsZip(
+                                                2L,
+                                                "site",
+                                                java.util.List.of(html),
+                                                java.util.List.of("other/index.html"),
+                                                6));
+
+                assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+                verify(fileStorageService, never()).createFolderArchive(
+                                anyList(),
+                                anyInt());
+        }
+
+        @Test
+        void saveRejectsStaleVersionWithoutReplacingContent() {
+                byte[] original = "before".getBytes(StandardCharsets.UTF_8);
+                byte[] updated = "after".getBytes(StandardCharsets.UTF_8);
+                when(storageQuotaService.lockForUser(2L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 2L))
+                                .thenReturn(Optional.of(file));
+                when(fileStorageService.readFileBytes(
+                                file.getStoredFilename(),
+                                StoredFileService.MAX_EDITOR_FILE_BYTES))
+                                .thenReturn(original);
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.updateTextFileContent(
+                                                2L,
+                                                1L,
+                                                "\"" + "0".repeat(64) + "\"",
+                                                updated));
+
+                assertEquals(HttpStatus.PRECONDITION_FAILED, exception.getStatusCode());
+                verify(fileStorageService, never()).replaceFile(anyString(), any());
+                verify(storedFileRepository, never()).save(any(StoredFile.class));
+        }
+
+        @Test
+        void userCannotReadOrUpdateAnotherUsersFile() {
+                byte[] content = "replacement".getBytes(StandardCharsets.UTF_8);
+                when(storageQuotaService.lockForUser(3L)).thenReturn(new Object());
+                when(storedFileRepository.findByIdAndUserId(1L, 3L))
+                                .thenReturn(Optional.empty());
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.updateTextFileContent(
+                                                3L,
+                                                1L,
+                                                "\"" + "0".repeat(64) + "\"",
+                                                content));
+
+                assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+                verify(fileStorageService, never()).readFileBytes(anyString(), anyLong());
+                verify(fileStorageService, never()).replaceFile(anyString(), any());
+        }
+
+        @Test
+        void saveRejectsInvalidUtf8ForTextExtension() {
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storedFileService.updateTextFileContent(
+                                                2L,
+                                                1L,
+                                                "\"" + "0".repeat(64) + "\"",
+                                                new byte[] {(byte) 0xff, (byte) 0xfe}));
+
+                assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+                verify(fileStorageService, never()).replaceFile(anyString(), any());
+        }
+
+        @Test
+        void replacementQuotaChecksNetStorageAndRejectsGrowthOverQuota() {
+                AppUser user = new AppUser();
+                user.setStorageQuotaBytes(100L);
+                when(userRepository.findByIdForUpdate(2L))
+                                .thenReturn(Optional.of(user));
+                when(storedFileRepository.calculateStorageBytesByUserId(2L))
+                                .thenReturn(95L);
+                StorageQuotaService quotaService = new StorageQuotaService(
+                                userRepository,
+                                storedFileRepository,
+                                auditLogService);
+
+                assertDoesNotThrow(
+                                () -> quotaService.enforceQuotaForReplacement(
+                                                2L, 10L, 15L));
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> quotaService.enforceQuotaForReplacement(
+                                                2L, 10L, 16L));
+
+                assertEquals(HttpStatus.CONTENT_TOO_LARGE, exception.getStatusCode());
+        }
+
+        @Test
+        void fileStorageReportsMissingStoredFilesAsNotFound(@TempDir Path storagePath) {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+
+                ResponseStatusException exception = assertThrows(
+                                ResponseStatusException.class,
+                                () -> storage.loadFile(
+                                                "00000000-0000-0000-0000-000000000000"));
+
+                assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
+        }
+
+        @Test
+        void fileStorageCanDeleteMetadataForMissingBlob(@TempDir Path storagePath) {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+
+                assertDoesNotThrow(
+                                () -> storage.deleteFile(
+                                                "00000000-0000-0000-0000-000000000000"));
+        }
+
+        @Test
+        void fileStorageReplacementCanRestoreOriginalText(@TempDir Path storagePath)
+                        throws Exception {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+                byte[] original = "original text".getBytes(StandardCharsets.UTF_8);
+                String storedName = storage.storeFile(new MockMultipartFile(
+                                "file", "note.txt", "text/plain", original));
+
+                FileStorageService.Replacement replacement =
+                                storage.replaceFile(
+                                                storedName,
+                                                "edited text".getBytes(StandardCharsets.UTF_8));
+                assertArrayEquals(
+                                "edited text".getBytes(StandardCharsets.UTF_8),
+                                Files.readAllBytes(storage.loadFile(storedName)));
+
+                storage.rollbackReplacement(replacement);
+                assertArrayEquals(original, Files.readAllBytes(storage.loadFile(storedName)));
+        }
+
+        @Test
+        void fileStorageCreatesSmallerZipCopyWithoutChangingOriginal(
+                        @TempDir Path storagePath) throws Exception {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+                byte[] original = "repeatable content ".repeat(500).getBytes(StandardCharsets.UTF_8);
+                String storedName = storage.storeFile(new MockMultipartFile(
+                                "file", "source.txt", "text/plain", original));
+
+                FileStorageService.CompressedFile compressed =
+                                storage.createCompressedCopy(storedName, "source.txt", 9);
+
+                assertTrue(compressed.reducedSize());
+                assertTrue(compressed.compressedSize() < original.length);
+                assertArrayEquals(original, Files.readAllBytes(storage.loadFile(storedName)));
+                try (ZipFile zip = new ZipFile(
+                                storage.loadFile(compressed.storedFilename()).toFile())) {
+                        try (InputStream input = zip.getInputStream(
+                                        zip.getEntry("source.txt"))) {
+                                assertArrayEquals(original, input.readAllBytes());
+                        }
+                }
+        }
+
+        @Test
+        void fileStorageDoesNotKeepZipWhenItWouldBeLarger(@TempDir Path storagePath)
+                        throws Exception {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+                byte[] original = new byte[1024];
+                new Random(42L).nextBytes(original);
+                String storedName = storage.storeFile(new MockMultipartFile(
+                                "file", "random.bin", "application/octet-stream", original));
+
+                FileStorageService.CompressedFile compressed =
+                                storage.createCompressedCopy(storedName, "random.bin", 6);
+
+                assertFalse(compressed.reducedSize());
+                assertTrue(compressed.compressedSize() >= compressed.originalSize());
+        }
+
+        @Test
+        void folderArchiveCompressesTextAndStoresImagesUnchanged(
+                        @TempDir Path storagePath) throws Exception {
+                FileStorageService storage = new FileStorageService(storagePath.toString());
+                byte[] htmlContent = "repeatable html content ".repeat(100)
+                                .getBytes(StandardCharsets.UTF_8);
+                byte[] imageContent = new byte[] {0, 1, 2, 3, 4};
+                MockMultipartFile html = new MockMultipartFile(
+                                "files", "index.html", "text/html", htmlContent);
+                MockMultipartFile image = new MockMultipartFile(
+                                "files", "photo.png", "image/png", imageContent);
+
+                FileStorageService.CompressedFile archive =
+                                storage.createFolderArchive(
+                                                java.util.List.of(
+                                                                new FileStorageService.FolderArchiveEntry(
+                                                                                html,
+                                                                                "site/index.html"),
+                                                                new FileStorageService.FolderArchiveEntry(
+                                                                                image,
+                                                                                "site/photo.png")),
+                                                6);
+
+                try (ZipFile zip = new ZipFile(
+                                storage.loadFile(archive.storedFilename()).toFile())) {
+                        assertEquals(
+                                        ZipEntry.DEFLATED,
+                                        zip.getEntry("site/index.html").getMethod());
+                        assertEquals(
+                                        ZipEntry.STORED,
+                                        zip.getEntry("site/photo.png").getMethod());
+                        try (InputStream input = zip.getInputStream(
+                                        zip.getEntry("site/photo.png"))) {
+                                assertArrayEquals(imageContent, input.readAllBytes());
+                        }
+                }
         }
 
         @Test
@@ -264,5 +742,10 @@ class StoredFileServiceTest {
                 } finally {
                         executor.shutdownNow();
                 }
+        }
+
+        private static String etag(byte[] bytes) throws Exception {
+                return HexFormat.of().formatHex(
+                                MessageDigest.getInstance("SHA-256").digest(bytes));
         }
 }

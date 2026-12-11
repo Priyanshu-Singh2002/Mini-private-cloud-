@@ -3,9 +3,12 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Cloud,
   Cpu,
+  Archive,
   Download,
   File,
+  FileCode2,
   FileText,
+  Folder,
   Info,
   LayoutDashboard,
   LogOut,
@@ -14,15 +17,24 @@ import {
   Shield,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { deleteFile, downloadFile, getFiles, uploadFile } from '../api/files'
+import {
+  deleteFile,
+  downloadFile,
+  getFiles,
+  uploadFile,
+  uploadFolder,
+} from '../api/files'
 import { getMyStorageUsage } from '../api/storage'
 import { cancelJob, getMyJobs, submitJob } from '../api/jobs'
 import { getApiErrorMessage } from '../api/errors'
 
 const BYTES_PER_MB = 1024 * 1024
+const ZIP_OPTIONS_THRESHOLD = 50 * BYTES_PER_MB
+const MAX_FOLDER_UPLOAD_BYTES = 1024 * BYTES_PER_MB * 1024
 
 function formatBytes(bytes) {
   if (bytes == null || bytes === 0) return '0 B'
@@ -55,6 +67,10 @@ export default function DashboardPage() {
   const [files, setFiles] = useState([])
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
+  const [uploadChooserOpen, setUploadChooserOpen] = useState(false)
+  const [folderSelection, setFolderSelection] = useState(null)
+  const [folderCompressionLevel, setFolderCompressionLevel] = useState(6)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [busyFileId, setBusyFileId] = useState(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -160,23 +176,103 @@ export default function DashboardPage() {
 
   async function handleUpload(event) {
     const input = event.target
-    const selectedFile = input.files?.[0]
+    const selectedFiles = Array.from(input.files || [])
 
-    if (!selectedFile) return
+    if (selectedFiles.length === 0) return
 
     setUploading(true)
     setError('')
     setNotice('')
+    setUploadChooserOpen(false)
 
+    let uploadedCount = 0
     try {
-      await uploadFile(selectedFile)
-      setNotice(`"${selectedFile.name}" uploaded successfully.`)
+      for (const selectedFile of selectedFiles) {
+        await uploadFile(selectedFile)
+        uploadedCount += 1
+      }
+      setNotice(
+        uploadedCount === 1
+          ? `"${selectedFiles[0].name}" uploaded successfully.`
+          : `${uploadedCount} files uploaded successfully.`,
+      )
+      await loadFiles(false)
+    } catch (err) {
+      const partialUploadNotice = uploadedCount > 0
+        ? `${uploadedCount} files uploaded before the next file failed. `
+        : ''
+      if (uploadedCount > 0) {
+        await loadFiles(false)
+      }
+      setError(`${partialUploadNotice}${getApiErrorMessage(err)}`)
+    } finally {
+      setUploading(false)
+      input.value = ''
+    }
+  }
+
+  function handleFolderSelect(event) {
+    const input = event.target
+    const selectedFiles = Array.from(input.files || [])
+    input.value = ''
+    if (selectedFiles.length === 0) return
+
+    const entries = selectedFiles.map((file) => ({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    }))
+    const roots = new Set(entries.map(({ relativePath }) => relativePath.split('/')[0]))
+    const totalBytes = selectedFiles.reduce((sum, file) => sum + file.size, 0)
+    if (roots.size !== 1 || entries.some(({ relativePath }) => !relativePath.includes('/'))) {
+      setError('Select one folder using the folder picker.')
+      return
+    }
+    if (totalBytes > MAX_FOLDER_UPLOAD_BYTES) {
+      setError('Folder uploads are limited to 1 GiB.')
+      return
+    }
+
+    setError('')
+    setNotice('')
+    setUploadChooserOpen(false)
+    setFolderCompressionLevel(6)
+    setFolderSelection({
+      name: entries[0].relativePath.split('/')[0],
+      entries,
+      totalBytes,
+    })
+  }
+
+  async function handleFolderUpload() {
+    if (!folderSelection) return
+
+    setUploading(true)
+    setUploadProgress(0)
+    setError('')
+    setNotice('')
+    try {
+      await uploadFolder(
+        folderSelection.name,
+        folderSelection.entries,
+        folderSelection.totalBytes >= ZIP_OPTIONS_THRESHOLD
+          ? folderCompressionLevel
+          : 6,
+        (event) => {
+          if (event.total) {
+            setUploadProgress(Math.round((event.loaded * 100) / event.total))
+          }
+        },
+      )
+      setNotice(
+        `"${folderSelection.name}" was uploaded as a ZIP archive. Images inside it were stored without recompression.`,
+      )
+      setFolderSelection(null)
       await loadFiles(false)
     } catch (err) {
       setError(getApiErrorMessage(err))
     } finally {
       setUploading(false)
-      input.value = ''
+      setUploadProgress(0)
     }
   }
 
@@ -318,6 +414,13 @@ export default function DashboardPage() {
             Overview
           </NavLink>
           <NavLink
+            to="/dashboard/file-editor"
+            className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+          >
+            <FileCode2 size={18} />
+            File Editor
+          </NavLink>
+          <NavLink
             to="/dashboard/image-to-text"
             className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
           >
@@ -426,16 +529,15 @@ export default function DashboardPage() {
                   Refresh
                 </button>
 
-                <label className="primary-button upload-button">
+                <button
+                  type="button"
+                  className="primary-button upload-button"
+                  onClick={() => setUploadChooserOpen(true)}
+                  disabled={uploading}
+                >
                   <Upload size={16} />
                   {uploading ? 'Uploading…' : 'Upload file'}
-                  <input
-                    type="file"
-                    onChange={handleUpload}
-                    disabled={uploading}
-                    hidden
-                  />
-                </label>
+                </button>
               </div>
             </div>
 
@@ -449,6 +551,128 @@ export default function DashboardPage() {
             {notice && (
               <div className="file-notice" role="status">
                 {notice}
+              </div>
+            )}
+
+            {uploadChooserOpen && (
+              <div className="save-as-backdrop" role="presentation">
+                <section className="save-as-dialog upload-choice-dialog" role="dialog" aria-modal="true" aria-labelledby="upload-choice-title">
+                  <div className="save-as-heading">
+                    <div>
+                      <h2 id="upload-choice-title">Choose what to upload</h2>
+                      <p>Folders are stored as a single ZIP with their folder structure preserved.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => setUploadChooserOpen(false)}
+                      aria-label="Close upload options"
+                      disabled={uploading}
+                    >
+                      <X size={17} />
+                    </button>
+                  </div>
+                  <div className="upload-choice-actions">
+                    <label className="primary-button upload-button">
+                      <Upload size={17} />
+                      Select files
+                      <input
+                        type="file"
+                        multiple
+                        onChange={handleUpload}
+                        disabled={uploading}
+                        hidden
+                      />
+                    </label>
+                    <label className="secondary-button upload-button">
+                      <Folder size={17} />
+                      Select a folder
+                      <input
+                        type="file"
+                        webkitdirectory=""
+                        directory=""
+                        multiple
+                        onChange={handleFolderSelect}
+                        disabled={uploading}
+                        hidden
+                      />
+                    </label>
+                  </div>
+                  <p className="upload-choice-hint">
+                    ZIP compression choices appear for folders of 50 MiB or more. Maximum folder size: 1 GiB.
+                  </p>
+                </section>
+              </div>
+            )}
+
+            {folderSelection && (
+              <div className="folder-upload-panel">
+                <div className="folder-upload-summary">
+                  <span className="folder-upload-icon" aria-hidden="true">
+                    <Folder size={22} />
+                  </span>
+                  <div className="folder-upload-details">
+                    <span className="folder-upload-eyebrow">Folder ready to upload</span>
+                    <strong title={folderSelection.name}>{folderSelection.name}</strong>
+                    <div className="folder-upload-meta">
+                      <span>{folderSelection.entries.length} files</span>
+                      <span>{formatBytes(folderSelection.totalBytes)}</span>
+                      <span>ZIP archive</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="folder-upload-options">
+                  {folderSelection.totalBytes >= ZIP_OPTIONS_THRESHOLD ? (
+                    <label className="folder-compression-select">
+                      <span>Compression level</span>
+                      <select
+                        value={folderCompressionLevel}
+                        onChange={(event) => setFolderCompressionLevel(Number(event.target.value))}
+                        disabled={uploading}
+                      >
+                        <option value={1}>Fastest</option>
+                        <option value={6}>Balanced</option>
+                        <option value={9}>Smallest ZIP</option>
+                      </select>
+                    </label>
+                  ) : (
+                    <div className="folder-compression-note">
+                      <Archive size={16} />
+                      <span>
+                        <strong>Standard compression</strong>
+                        <small>Level choices appear for folders 50 MiB or larger.</small>
+                      </span>
+                    </div>
+                  )}
+                  <small className="folder-upload-limit">Maximum folder size: 1 GiB</small>
+                </div>
+                {uploading && (
+                  <progress
+                    className="folder-upload-progress"
+                    value={uploadProgress}
+                    max="100"
+                    aria-label="Folder upload progress"
+                  />
+                )}
+                <div className="folder-upload-actions">
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={() => setFolderSelection(null)}
+                    disabled={uploading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={handleFolderUpload}
+                    disabled={uploading}
+                  >
+                    <Archive size={16} />
+                    {uploading ? `Uploading… ${uploadProgress}%` : 'Create ZIP & upload'}
+                  </button>
+                </div>
               </div>
             )}
 

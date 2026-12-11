@@ -111,4 +111,4 @@
 </project>
 
 
-<!-- .\mvnw.cmd spring-boot:run -->
+<!-- .\mvnw.cmd spring-boot:run           app.session.idle-timeout-minutes  -->

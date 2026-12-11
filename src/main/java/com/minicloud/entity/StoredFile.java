@@ -32,6 +32,9 @@ public class StoredFile {
     @Column(nullable = false)
     private LocalDateTime uploadedAt;
 
+    @Column
+    private LocalDateTime modifiedAt;
+
     public StoredFile() {
     }
 
@@ -40,6 +43,14 @@ public class StoredFile {
         if (uploadedAt == null) {
             uploadedAt = LocalDateTime.now();
         }
+        if (modifiedAt == null) {
+            modifiedAt = uploadedAt;
+        }
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        modifiedAt = LocalDateTime.now();
     }
 
     public Long getId() {
@@ -86,11 +97,27 @@ public class StoredFile {
         this.fileSize = fileSize;
     }
 
+    public boolean isCompressed() {
+        return compressed;
+    }
+
+    public void setCompressed(boolean compressed) {
+        this.compressed = compressed;
+    }
+
     public LocalDateTime getUploadedAt() {
         return uploadedAt;
     }
 
     public void setUploadedAt(LocalDateTime uploadedAt) {
         this.uploadedAt = uploadedAt;
+    }
+
+    public LocalDateTime getModifiedAt() {
+        return modifiedAt;
+    }
+
+    public void setModifiedAt(LocalDateTime modifiedAt) {
+        this.modifiedAt = modifiedAt;
     }
 }

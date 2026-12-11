@@ -59,6 +59,7 @@ build/
 # ==============================
 # Environment variables and secrets
 # ==============================
+storage/
 .env
 .env.*
 !.env.example

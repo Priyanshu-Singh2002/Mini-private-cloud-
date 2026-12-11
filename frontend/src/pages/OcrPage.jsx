@@ -4,6 +4,7 @@ import {
   Cloud,
   Copy,
   Download,
+  FileCode2,
   Image,
   Info,
   LayoutDashboard,
@@ -440,6 +441,13 @@ export default function OcrPage() {
           >
             <LayoutDashboard size={18} />
             Overview
+          </NavLink>
+          <NavLink
+            to="/dashboard/file-editor"
+            className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+          >
+            <FileCode2 size={18} />
+            File Editor
           </NavLink>
           <NavLink
             to="/dashboard/image-to-text"

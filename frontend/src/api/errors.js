@@ -71,7 +71,8 @@ export function getApiErrorMessage(error) {
   }
 
   if (status === 413) {
-    return serverMessage || 'This upload exceeds your storage quota.'
+    return serverMessage
+      || 'The server rejected this upload as too large. Check the request-size limit or your storage quota.'
   }
 
   if (status === 429) {

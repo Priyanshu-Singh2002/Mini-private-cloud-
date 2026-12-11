@@ -38,6 +38,14 @@ public class StorageQuotaService {
     }
 
     @Transactional
+    public void lockUserForFileMutation(Long userId) {
+        userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Authenticated user was not found."));
+    }
+
+    @Transactional
     public void enforceQuotaForUpload(Long userId, long incomingFileSizeBytes) {
         AppUser user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -57,6 +65,32 @@ public class StorageQuotaService {
                             + " of "
                             + quotaBytes
                             + " bytes.");
+        }
+    }
+
+    @Transactional
+    public void enforceQuotaForReplacement(
+            Long userId,
+            long existingFileSizeBytes,
+            long replacementFileSizeBytes) {
+        AppUser user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Authenticated user was not found."));
+
+        long quotaBytes = resolveQuota(user);
+        long usedBytes = currentUsageBytes(userId);
+        long usageWithoutCurrentFile = Math.max(
+                0L,
+                usedBytes - existingFileSizeBytes);
+
+        if (replacementFileSizeBytes
+                        > Long.MAX_VALUE - usageWithoutCurrentFile
+                || usageWithoutCurrentFile + replacementFileSizeBytes
+                        > quotaBytes) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONTENT_TOO_LARGE,
+                    "The saved file would exceed your storage quota.");
         }
     }
 
